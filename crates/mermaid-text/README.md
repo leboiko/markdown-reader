@@ -40,6 +40,20 @@ cargo add mermaid-text
 
 ---
 
+## Optional features
+
+The default `gantt` feature enables Gantt diagrams and the `chrono` dependency.
+Embedders that do not need schedules can opt out:
+
+```toml
+mermaid-text = { version = "0.58", default-features = false }
+```
+
+Without `gantt`, Gantt input returns `Error::UnsupportedDiagram` from all rendering
+entry points; other diagram types remain available. Gantt model, parser and renderer
+modules are available only with the feature. Cargo features are additive: another
+dependency enabling `gantt` restores it. Re-enable explicitly with `features = ["gantt"]`.
+
 ## Usage
 
 ### Library API

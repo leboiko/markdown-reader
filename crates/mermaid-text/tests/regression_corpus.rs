@@ -50,6 +50,14 @@ fn render_and_snapshot(path: &Path) {
     let src = fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("failed to read corpus source {}: {e}", path.display()));
 
+    #[cfg(not(feature = "gantt"))]
+    if mermaid_text::detect::detect(&src).unwrap() == mermaid_text::detect::DiagramKind::Gantt {
+        assert!(
+            matches!(mermaid_text::render(&src), Err(mermaid_text::Error::UnsupportedDiagram(kind)) if kind == "gantt")
+        );
+        return;
+    }
+
     // Natural-size render — no width constraint.
     let natural =
         mermaid_text::render(&src).unwrap_or_else(|e| panic!("render failed for {stem}: {e}"));

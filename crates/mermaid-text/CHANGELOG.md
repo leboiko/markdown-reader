@@ -3,6 +3,13 @@
 All notable changes to `mermaid-text` are documented in this file.
 This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## Unreleased
+
+### Added
+
+- Default-on `gantt` feature allows embedders to disable Gantt support and its
+  `chrono` dependency with `default-features = false` (#66).
+
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 
 ### Fixed
