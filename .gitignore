@@ -3,3 +3,6 @@
 /diagram.mmd
 .DS_Store
 **/.DS_Store
+
+# Local PR review reports belong in GitHub reviews, not source control.
+PR-*-review.md
