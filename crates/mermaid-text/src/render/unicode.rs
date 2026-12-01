@@ -754,7 +754,7 @@ pub fn render(
     positions: &HashMap<String, GridPos>,
     sg_bounds: &[SubgraphBounds],
 ) -> String {
-    render_inner(graph, positions, sg_bounds, false)
+    render_emphasis(graph, positions, sg_bounds, false, None)
 }
 
 /// Render `graph` with embedded ANSI 24-bit color SGR sequences derived from
@@ -772,14 +772,15 @@ pub fn render_color(
     positions: &HashMap<String, GridPos>,
     sg_bounds: &[SubgraphBounds],
 ) -> String {
-    render_inner(graph, positions, sg_bounds, true)
+    render_emphasis(graph, positions, sg_bounds, true, None)
 }
 
-fn render_inner(
+pub(crate) fn render_emphasis(
     graph: &Graph,
     positions: &HashMap<String, GridPos>,
     sg_bounds: &[SubgraphBounds],
     with_color: bool,
+    emphasis: Option<&crate::label_emphasis::Labels>,
 ) -> String {
     // Pre-compute geometry for every node
     let geoms: HashMap<String, NodeGeom> = graph
@@ -1104,7 +1105,8 @@ fn render_inner(
     // Collect edge label placements for a deferred write — labels must be
     // written *after* all routing so that no subsequent A* path overwrites them.
     // Each entry is `(col, row, label_text, color)`.
-    let mut pending_labels: Vec<(usize, usize, String, Option<crate::types::Rgb>)> = Vec::new();
+    let mut pending_labels: Vec<(usize, usize, String, Option<crate::types::Rgb>, usize)> =
+        Vec::new();
     // Collision registry: `(col, row, display_width, height)` of committed labels.
     let mut placed_labels: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut prior_path_cells_by_pair: HashMap<(&str, &str), HashSet<(usize, usize)>> =
@@ -1262,7 +1264,7 @@ fn render_inner(
             } else {
                 None
             };
-            pending_labels.push((lbl_col, lbl_row, lbl.clone(), lbl_color));
+            pending_labels.push((lbl_col, lbl_row, lbl.clone(), lbl_color, edge_idx));
         }
 
         if has_parallel_same_direction && let Some(path) = path.as_ref() {
@@ -1394,7 +1396,15 @@ fn render_inner(
     // `lbl_row`.  Writing the full string in one call would embed a literal
     // `\n` character into a grid cell, which the Display impl renders as an
     // actual newline mid-row — corrupting the output (B11).
-    for (lbl_col, lbl_row, lbl, lbl_color) in &pending_labels {
+    for (lbl_col, lbl_row, lbl, lbl_color, edge_idx) in &pending_labels {
+        if with_color && let Some(label) = emphasis.and_then(|e| e.edges.get(edge_idx)) {
+            let lines: Vec<_> = lbl
+                .lines()
+                .enumerate()
+                .map(|(i, line)| (*lbl_col, lbl_row + i, line))
+                .collect();
+            label.paint(&mut grid, &lines);
+        }
         for (i, line) in lbl.lines().enumerate() {
             let row = lbl_row + i;
             grid.write_text_protected(*lbl_col, row, line);
@@ -1422,6 +1432,22 @@ fn render_inner(
         };
         let click_url = graph.click_targets.get(&node.id).map(|ct| ct.url.as_str());
         draw_label_centred(&mut grid, node, pos, geom, click_url);
+        if with_color
+            && !matches!(node.shape, NodeShape::Bar(_))
+            && let Some(label) = emphasis.and_then(|e| e.nodes.get(&node.id))
+        {
+            let interior_w = geom.width.saturating_sub(2);
+            let lines: Vec<_> = node
+                .label
+                .lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    let offset = interior_w.saturating_sub(UnicodeWidthStr::width(line)) / 2;
+                    (pos.0 + 1 + offset, pos.1 + geom.text_row + i, line)
+                })
+                .collect();
+            label.paint(&mut grid, &lines);
+        }
     }
 
     if with_color {

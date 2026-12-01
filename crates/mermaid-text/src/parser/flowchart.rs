@@ -1057,10 +1057,20 @@ fn normalize_label(s: &str) -> String {
         .replace("<BR>", "\n")
         .replace("<BR />", "\n");
 
-    // Step 2: soft-wrap each resulting line.
-    let mut out = String::with_capacity(with_breaks.len());
+    // Rich labels must be measured after markup removal in the render pipeline.
+    if crate::label_emphasis::potential_markup(&with_breaks)
+        && crate::label_emphasis::Label::parse(&with_breaks).text != with_breaks
+    {
+        return with_breaks;
+    }
+
+    wrap_plain_label(&with_breaks)
+}
+
+pub(crate) fn wrap_plain_label(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
     let mut first = true;
-    for line in with_breaks.lines() {
+    for line in text.lines() {
         if !first {
             out.push('\n');
         }
