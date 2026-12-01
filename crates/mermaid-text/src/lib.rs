@@ -114,6 +114,7 @@ pub mod block_diagram;
 pub mod class;
 pub mod detect;
 pub mod er;
+#[cfg(feature = "gantt")]
 pub mod gantt;
 pub mod git_graph;
 pub mod journey;
@@ -138,6 +139,7 @@ pub use class::{
     Stereotype, Visibility,
 };
 pub use er::{Attribute, AttributeKey, Cardinality, Entity, ErDiagram, LineStyle, Relationship};
+#[cfg(feature = "gantt")]
 pub use gantt::{GanttDiagram, GanttSection, GanttTask};
 pub use git_graph::{Branch, Commit, CommitKind, Event as GitEvent, GitGraph};
 pub use journey::{JourneyDiagram, Section, Task};
@@ -314,6 +316,9 @@ pub fn render_with_width(input: &str, max_width: Option<usize>) -> Result<String
             let diag = parser::journey::parse(input)?;
             return Ok(render::journey::render(&diag, max_width));
         }
+        #[cfg(not(feature = "gantt"))]
+        DiagramKind::Gantt => return Err(Error::UnsupportedDiagram("gantt".to_owned())),
+        #[cfg(feature = "gantt")]
         DiagramKind::Gantt => {
             // Gantt diagrams render as a horizontal bar chart — fixed layout,
             // honours the optional width budget directly.
@@ -652,6 +657,9 @@ pub fn render_with_options(input: &str, opts: &RenderOptions) -> Result<String, 
             let diag = parser::journey::parse(input)?;
             render::journey::render(&diag, opts.max_width)
         }
+        #[cfg(not(feature = "gantt"))]
+        DiagramKind::Gantt => return Err(Error::UnsupportedDiagram("gantt".to_owned())),
+        #[cfg(feature = "gantt")]
         DiagramKind::Gantt => {
             // Gantt diagrams render as a horizontal bar chart. Color opts
             // are not applicable (monochrome only in Phase 1).
@@ -1975,6 +1983,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "gantt")]
     fn gantt_diagram_now_renders() {
         // `gantt` was added in 0.20.0; must now return Ok, not an error.
         let out =

@@ -12,6 +12,7 @@ pub mod class;
 pub(crate) mod common;
 pub mod er;
 pub mod flowchart;
+#[cfg(feature = "gantt")]
 pub mod gantt;
 pub mod git_graph;
 pub mod journey;

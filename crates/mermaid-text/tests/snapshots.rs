@@ -2280,6 +2280,7 @@ fn journey_working_day() {
 /// All tasks have explicit or derivable dates — no today-anchored implicit
 /// start — so this snapshot is fully deterministic across runs.
 #[test]
+#[cfg(feature = "gantt")]
 fn gantt_project_schedule() {
     let src = "gantt
     title Software Release v2

@@ -5,6 +5,7 @@ pub mod block_diagram;
 pub mod box_table;
 pub mod class;
 pub mod er;
+#[cfg(feature = "gantt")]
 pub mod gantt;
 pub mod git_graph;
 pub mod journey;

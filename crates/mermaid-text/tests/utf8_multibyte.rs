@@ -163,6 +163,7 @@ fn sequence_participant_case_fold_alias_does_not_panic() {
 /// whose byte at that index falls mid-char panics. Exercise each parser with
 /// non-ASCII lines that land a multi-byte char across a probed keyword length.
 #[test]
+#[cfg(feature = "gantt")]
 fn gantt_non_ascii_does_not_panic() {
     let src =
         "gantt\n    title Планирование\n    section Этап\n    Задача разработки: 2026-01-01, 3d\n";
