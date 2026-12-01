@@ -21,4 +21,5 @@ assertions, including private route writers. No follow-up issue was created.
 
 Initial focused/workspace tests, format, clippy and default docs passed; inherited
 Rustls advisory is resolved in parent PR51. Final integrated gates and independent
-review evidence are recorded in PR-53-review.md. No CJK snapshots changed.
+review evidence are recorded in
+[PR #53](https://github.com/leboiko/markdown-reader/pull/53). No CJK snapshots changed.

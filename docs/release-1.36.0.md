@@ -3,7 +3,8 @@
 Scope: release the reviewed master changes, fix demonstrated cache retention,
 and validate memory behaviour. Ceiling: 120 production-code lines, 400 lines of
 memory tests/tooling, zero snapshot reclassification or accepted regressions.
-The incompatible ascii-dag 0.11 PR #62 remains excluded; see PR-62-review.md.
+The incompatible ascii-dag 0.11 update remains excluded; see
+[PR #62](https://github.com/leboiko/markdown-reader/pull/62).
 mermaid-text stays at 0.58.0: its published sources have not changed.
 
 ## Findings and repairs
