@@ -9,6 +9,9 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - Default-on `gantt` feature allows embedders to disable Gantt support and its
   `chrono` dependency with `default-features = false` (#66).
+- Flowchart node and edge labels support matched HTML bold/italic tags and
+  Markdown-string emphasis. Plain output omits markup; colored output preserves
+  bold and italic alongside foreground/background colors (#69).
 
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 

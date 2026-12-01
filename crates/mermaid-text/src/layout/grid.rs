@@ -293,6 +293,7 @@ pub struct Grid {
     /// caller paints colors via [`Grid::set_fg`] / [`Grid::paint_fg_rect`].
     /// Consumed only by [`Grid::render_with_colors`].
     fg: Vec<Vec<Option<Rgb>>>,
+    emphasis: HashMap<(usize, usize), u8>,
     /// Optional background color per cell — see [`Grid::fg`].
     bg: Vec<Vec<Option<Rgb>>>,
     /// Hyperlink URL index per cell. `None` means no hyperlink on this cell;
@@ -328,6 +329,7 @@ impl Grid {
             wide_continuation: vec![vec![false; width]; height],
             combining_marks: HashMap::new(),
             fg: vec![vec![None; width]; height],
+            emphasis: HashMap::new(),
             bg: vec![vec![None; width]; height],
             hyperlink: vec![vec![None; width]; height],
             hyperlink_urls: Vec::new(),
@@ -692,6 +694,12 @@ impl Grid {
         }
     }
 
+    pub(crate) fn set_emphasis(&mut self, col: usize, row: usize, style: u8) {
+        if col < self.width && row < self.height && style != 0 {
+            self.emphasis.insert((col, row), style);
+        }
+    }
+
     /// Render the grid as a string with embedded ANSI 24-bit truecolor SGR
     /// sequences for any cells with non-`None` `fg`/`bg`.
     ///
@@ -751,6 +759,7 @@ impl Grid {
             row_buf.clear();
             let mut current_fg: Option<Rgb> = None;
             let mut current_bg: Option<Rgb> = None;
+            let mut current_emphasis = 0;
             let mut any_sgr_in_row = false;
             // `current_hl` tracks the active hyperlink index. `None` means no
             // OSC 8 link is open; `Some(u32::MAX)` is a sentinel for "we
@@ -785,7 +794,8 @@ impl Grid {
                 if with_color {
                     let fg = self.fg[row][col];
                     let bg = self.bg[row][col];
-                    if fg != current_fg || bg != current_bg {
+                    let emphasis = self.emphasis.get(&(col, row)).copied().unwrap_or(0);
+                    if fg != current_fg || bg != current_bg || emphasis != current_emphasis {
                         // Reset before emitting a new combo so transitions from
                         // colored back to uncolored cleanly drop attributes.
                         if any_sgr_in_row {
@@ -799,6 +809,15 @@ impl Grid {
                             let _ = write!(row_buf, "\x1b[48;2;{r};{g};{b}m");
                             any_sgr_in_row = true;
                         }
+                        if emphasis & 1 != 0 {
+                            row_buf.push_str("\x1b[1m");
+                            any_sgr_in_row = true;
+                        }
+                        if emphasis & 2 != 0 {
+                            row_buf.push_str("\x1b[3m");
+                            any_sgr_in_row = true;
+                        }
+                        current_emphasis = emphasis;
                         current_fg = fg;
                         current_bg = bg;
                     }

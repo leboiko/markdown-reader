@@ -118,6 +118,7 @@ pub mod er;
 pub mod gantt;
 pub mod git_graph;
 pub mod journey;
+mod label_emphasis;
 pub mod layout;
 pub mod mindmap;
 pub mod packet;
@@ -391,7 +392,17 @@ pub fn render_with_width(input: &str, max_width: Option<usize>) -> Result<String
             let diag = parser::packet::parse(input)?;
             return Ok(render::packet::render(&diag, max_width));
         }
-        DiagramKind::Flowchart => parser::parse(input)?,
+        DiagramKind::Flowchart => {
+            let graph = parser::parse(input)?;
+            return Ok(render_flowchart_with_color(
+                &graph,
+                max_width,
+                false,
+                LayoutBackend::default(),
+                None,
+                true,
+            ));
+        }
         DiagramKind::State => {
             // State diagrams transform into a flowchart Graph and ride the
             // same compaction + render pipeline.
@@ -736,6 +747,7 @@ pub fn render_with_options(input: &str, opts: &RenderOptions) -> Result<String, 
                 opts.color,
                 opts.backend,
                 opts.gaps_override,
+                kind == DiagramKind::Flowchart,
             )
         }
         DiagramKind::State => {
@@ -748,6 +760,7 @@ pub fn render_with_options(input: &str, opts: &RenderOptions) -> Result<String, 
                 opts.color,
                 opts.backend,
                 opts.gaps_override,
+                kind == DiagramKind::Flowchart,
             )
         }
     };
@@ -838,7 +851,26 @@ fn render_flowchart_with_color(
     with_color: bool,
     backend: LayoutBackend,
     gaps_override: Option<(usize, usize)>,
+    rich_labels: bool,
 ) -> String {
+    let has_markup = rich_labels
+        && (graph
+            .nodes
+            .iter()
+            .any(|n| label_emphasis::potential_markup(&n.label))
+            || graph
+                .edges
+                .iter()
+                .filter_map(|e| e.label.as_deref())
+                .any(label_emphasis::potential_markup));
+    let mut prepared = has_markup.then(|| graph.clone());
+    let labels = prepared.as_mut().map(label_emphasis::Labels::prepare);
+    let graph = prepared.as_ref().unwrap_or(graph);
+    let render_with_config_color = |graph: &Graph, config: &LayoutConfig, color| {
+        render_with_config_emphasis(graph, config, color, labels.as_ref())
+    };
+    let render_with_config =
+        |graph: &Graph, config: &LayoutConfig| render_with_config_color(graph, config, false);
     let with_backend = |c: LayoutConfig| LayoutConfig { backend, ..c };
 
     // Explicit gap override skips the whole compaction pipeline — render
@@ -1012,6 +1044,15 @@ fn render_with_config_color(
     config: &LayoutConfig,
     with_color: bool,
 ) -> String {
+    render_with_config_emphasis(graph, config, with_color, None)
+}
+
+fn render_with_config_emphasis(
+    graph: &Graph,
+    config: &LayoutConfig,
+    with_color: bool,
+    labels: Option<&label_emphasis::Labels>,
+) -> String {
     #[allow(deprecated)] // LayeredLegacy is handled explicitly as an alias for Native.
     let layout::layered::LayoutResult { mut positions, .. } = match config.backend {
         LayoutBackend::Sugiyama => layout::sugiyama::sugiyama_layout(graph, config),
@@ -1035,11 +1076,7 @@ fn render_with_config_color(
     }
 
     let sg_bounds = layout::subgraph::compute_subgraph_bounds(graph, &positions);
-    if with_color {
-        render::render_color(graph, &positions, &sg_bounds)
-    } else {
-        render::render(graph, &positions, &sg_bounds)
-    }
+    render::unicode::render_emphasis(graph, &positions, &sg_bounds, with_color, labels)
 }
 
 /// Compute the `(col_offset, row_offset)` shift that needs to be applied

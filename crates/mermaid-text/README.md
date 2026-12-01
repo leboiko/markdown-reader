@@ -612,3 +612,11 @@ notes with `start_note: Option<usize>`. If you construct activations directly,
 add `start_note: None` to keep message-based timing. The parser sets `Some(n)`
 for explicit `activate` directives, where `n` is the first note index inside the
 activation at its starting message boundary.
+
+### Flowchart label emphasis
+
+Node and edge labels support `<b>`, `<strong>`, `<i>`, and `<em>` tags.
+Mermaid Markdown strings (backtick-wrapped labels) also support `**`/`__` bold
+and `*`/`_` italic. Matched markup is omitted in plain output; `color: true`
+emits ANSI bold/italic attributes alongside existing colors. Unknown tags and
+unmatched delimiters remain literal.
