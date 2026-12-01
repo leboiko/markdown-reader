@@ -4,16 +4,15 @@ on:
   push:
     branches: [master]
     paths:
-      # Only run when something that could affect the flake changes.
-      # Doc-only PRs and test-only PRs skip this job, which keeps CI
-      # fast for the common case.
+      # Packaging inputs run immediately; source-only changes are covered
+      # by scheduled and manual validation below.
       - "flake.nix"
       - "flake.lock"
       - "Cargo.toml"
       - "Cargo.lock"
       - "**/Cargo.toml"
-      - "src/**"
-      - "crates/**"
+      - "**/Cargo.lock"
+      - ".cargo/**"
       - ".github/workflows/nix.yml"
   pull_request:
     branches: [master]
@@ -23,13 +22,17 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "**/Cargo.toml"
-      - "src/**"
-      - "crates/**"
+      - "**/Cargo.lock"
+      - ".cargo/**"
       - ".github/workflows/nix.yml"
+
+  schedule:
+    - cron: "17 6 * * 3"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

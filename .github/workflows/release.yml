@@ -276,7 +276,7 @@ jobs:
 
       - name: Generate SHA-256 checksums
         working-directory: artifacts
-        run: sha256sum *.tar.gz *.zip > SHA256SUMS
+        run: sha256sum -- *.tar.gz *.zip > SHA256SUMS
 
       - name: Create unversioned asset aliases
         working-directory: artifacts

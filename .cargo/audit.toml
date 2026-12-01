@@ -1,13 +1,9 @@
 # cargo-audit configuration — https://github.com/rustsec/rustsec/tree/main/cargo-audit
 #
-# The CI `audit` job (.github/workflows/ci.yml) runs `cargo audit`, which reads
-# this file. It reports vulnerabilities as errors and unmaintained/yanked as
-# warnings. `cargo-deny` (deny.toml) is the SOURCE OF TRUTH for advisory policy;
-# this file mirrors the SAME ignore set so the two gates agree and the audit
-# signal stays green-when-clean (a perpetually-red audit masks new advisories).
-#
-# Every entry MUST also be justified in deny.toml. Re-audit quarterly and drop
-# anything whose upstream has shipped a fix. Keep the two lists in sync.
+# Optional local `cargo audit` reads this file. CI uses cargo-deny only;
+# deny.toml is the source of truth for advisory policy across shipped targets.
+# Keep these local ignores aligned with deny.toml and its justifications.
+# Re-audit quarterly and drop exceptions when upstream fixes become available.
 
 [advisories]
 ignore = [
