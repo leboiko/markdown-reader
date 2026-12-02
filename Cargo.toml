@@ -27,7 +27,7 @@ crossterm = "0.29"
 pulldown-cmark = "0.13"
 ignore = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync", "time"] }
-notify-debouncer-mini = "0.7"
+notify-debouncer-mini = "0.8"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }
