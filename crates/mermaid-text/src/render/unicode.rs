@@ -5148,4 +5148,272 @@ if_state --> False: !condition";
              Full output:\n{out}"
         );
     }
+
+    // ---- label placement ----------------------------------------------
+
+    fn placement<'a>(
+        grid: &'a Grid,
+        node_rects: &'a [(usize, usize, usize, usize)],
+        sg_bounds: &'a [SubgraphBounds],
+    ) -> LabelPlacementContext<'a> {
+        LabelPlacementContext {
+            horizontal_tails: true,
+            dir: Direction::LeftToRight,
+            node_rects,
+            sg_bounds,
+            grid,
+            edge_is_back: false,
+            has_sibling_outgoing: false,
+            prior_path_cells: None,
+        }
+    }
+
+    fn subgraph_at(col: usize, row: usize, width: usize, height: usize) -> SubgraphBounds {
+        SubgraphBounds {
+            id: "g".into(),
+            label: "g".into(),
+            col,
+            row,
+            width,
+            height,
+            depth: 0,
+        }
+    }
+
+    /// A vertical run in column `x` whose only middle cell is on `row`.
+    fn leg(x: usize, row: usize) -> [(usize, usize); 3] {
+        [(x, row - 1), (x, row), (x, row + 1)]
+    }
+
+    fn slid(cols: usize, path: &[(usize, usize)], at: (usize, usize), h: usize) -> Option<usize> {
+        let grid = Grid::new(cols, 12);
+        slide_off_leg(path, at, (4, h), &placement(&grid, &[], &[]))
+    }
+
+    #[test]
+    fn slide_moves_right_of_a_leg_in_the_left_half() {
+        assert_eq!(slid(20, &leg(9, 3), (8, 3), 1), Some(10));
+        assert_eq!(slid(20, &leg(8, 3), (8, 3), 1), Some(9));
+    }
+
+    #[test]
+    fn slide_moves_left_of_a_leg_in_the_right_half() {
+        // The middle of the label counts as the right half.
+        assert_eq!(slid(20, &leg(10, 3), (8, 3), 1), Some(6));
+        assert_eq!(slid(20, &leg(11, 3), (8, 3), 1), Some(7));
+    }
+
+    #[test]
+    fn slide_considers_every_line_of_the_label() {
+        // The leg is under the second line only.
+        assert_eq!(slid(20, &leg(9, 4), (8, 3), 2), Some(10));
+        // One line shorter, the label ends above the leg and stays put.
+        assert_eq!(slid(20, &leg(9, 4), (8, 3), 1), Some(8));
+        // A leg above the first line is not under the label either.
+        assert_eq!(slid(20, &leg(9, 2), (8, 3), 2), Some(8));
+    }
+
+    #[test]
+    fn slide_ignores_paths_without_a_leg_under_the_label() {
+        let straight = [(7, 3), (8, 3), (9, 3), (10, 3)];
+        assert_eq!(slid(20, &straight, (8, 3), 1), Some(8));
+        // A corner is not the middle of a vertical run.
+        let corner = [(9, 2), (9, 3), (10, 3)];
+        assert_eq!(slid(20, &corner, (8, 3), 1), Some(8));
+        // Legs right beside the label, on either side, are not under it.
+        assert_eq!(slid(20, &leg(7, 3), (8, 3), 1), Some(8));
+        assert_eq!(slid(20, &leg(12, 3), (8, 3), 1), Some(8));
+    }
+
+    #[test]
+    fn slide_stays_inside_the_grid() {
+        // Exactly enough room on the right.
+        assert_eq!(slid(12, &leg(7, 3), (6, 3), 1), Some(8));
+        // One column less: go left although the leg is in the left half.
+        assert_eq!(slid(11, &leg(7, 3), (6, 3), 1), Some(3));
+        // No room on the left: go right although the leg is in the right half.
+        assert_eq!(slid(20, &leg(3, 3), (0, 3), 1), Some(4));
+        // Room on neither side.
+        assert_eq!(slid(7, &leg(3, 3), (2, 3), 1), None);
+    }
+
+    #[test]
+    fn slide_leaves_back_edges_and_graphs_without_tails_alone() {
+        let grid = Grid::new(20, 12);
+        let slide = |context: &LabelPlacementContext<'_>| {
+            slide_off_leg(&leg(9, 3), (8, 3), (4, 1), context)
+        };
+        let mut context = placement(&grid, &[], &[]);
+        assert_eq!(slide(&context), Some(10));
+        context.edge_is_back = true;
+        assert_eq!(slide(&context), Some(8));
+        context.edge_is_back = false;
+        context.horizontal_tails = false;
+        assert_eq!(slide(&context), Some(8));
+    }
+
+    const MARKERS: [char; 6] = ['▸', '◂', '▴', '▾', '○', '×'];
+
+    #[test]
+    fn every_endpoint_marker_is_protected_from_labels() {
+        for marker in MARKERS {
+            let mut grid = Grid::new(12, 1);
+            grid.set(5, 0, marker);
+            assert!(overlaps_endpoint_marker(5, 0, 3, &grid), "{marker} first");
+            assert!(overlaps_endpoint_marker(3, 0, 3, &grid), "{marker} last");
+            assert!(!overlaps_endpoint_marker(2, 0, 3, &grid), "{marker} left");
+            assert!(!overlaps_endpoint_marker(6, 0, 3, &grid), "{marker} right");
+            assert!(!fits_cleanly(
+                (4, 0),
+                (3, 1),
+                &[],
+                &placement(&grid, &[], &[])
+            ));
+        }
+        for other in ['─', '│', '┼', 'o', 'x'] {
+            let mut grid = Grid::new(12, 1);
+            grid.set(5, 0, other);
+            assert!(!overlaps_endpoint_marker(5, 0, 3, &grid), "{other}");
+        }
+    }
+
+    #[test]
+    fn text_flush_against_any_arrowhead_counts_as_touching() {
+        for tip in ['▸', '◂', '▴', '▾'] {
+            let mut grid = Grid::new(12, 1);
+            grid.set(5, 0, tip);
+            assert!(label_touches_path_corner(6, 0, 3, &grid), "{tip} before");
+            assert!(label_touches_path_corner(2, 0, 3, &grid), "{tip} after");
+            assert!(!label_touches_path_corner(7, 0, 3, &grid), "{tip} gap");
+        }
+    }
+
+    #[test]
+    fn harm_ranks_border_above_box_and_marker_above_line() {
+        let mut grid = Grid::new(20, 6);
+        grid.set(1, 0, '─');
+        grid.set(2, 0, '○');
+        let boxes = [(4, 0, 3, 3)];
+        let groups = [subgraph_at(10, 0, 5, 4)];
+        let context = placement(&grid, &boxes, &groups);
+        let harm = |col, row| cell_harm(col, row, &context);
+        assert_eq!(harm(0, 0), 0);
+        assert_eq!(harm(1, 0), HARM_EDGE_LINE);
+        assert_eq!(harm(2, 0), HARM_BOX_OR_MARKER);
+        // Every cell of a box counts, its blank interior and far corner too.
+        for (col, row) in [(4, 0), (5, 1), (6, 2)] {
+            assert_eq!(harm(col, row), HARM_BOX_OR_MARKER, "({col}, {row})");
+        }
+        assert_eq!((harm(7, 0), harm(4, 3)), (0, 0));
+        assert_eq!(harm(10, 1), HARM_SUBGRAPH_BORDER);
+        assert_eq!(harm(12, 1), 0);
+        const {
+            assert!(HARM_SUBGRAPH_BORDER > HARM_BOX_OR_MARKER);
+            assert!(HARM_BOX_OR_MARKER > HARM_EDGE_LINE);
+        }
+    }
+
+    #[test]
+    fn harm_sums_all_lines_and_rejects_overlap_and_overflow() {
+        let mut grid = Grid::new(10, 4);
+        grid.set(1, 0, '─');
+        grid.set(1, 1, '─');
+        grid.set(2, 1, '│');
+        let context = placement(&grid, &[], &[]);
+        let harm = |at, placed: &[_]| label_harm(at, (3, 2), placed, &context);
+        assert_eq!(harm((0, 0), &[]), Some(3 * HARM_EDGE_LINE));
+        // Flush with the right and bottom edges still fits.
+        assert_eq!(harm((7, 2), &[]), Some(0));
+        assert_eq!(harm((8, 2), &[]), None, "past the last column");
+        assert_eq!(harm((7, 3), &[]), None, "past the last row");
+        // Another label on the second line only.
+        assert_eq!(harm((4, 0), &[(4, 1, 2, 1)]), None);
+    }
+
+    /// The winner among one-line, three-cell candidates, one per row of a grid
+    /// whose row 0 is clean, row 1 crosses a line, row 2 a marker and row 3 a
+    /// subgraph border.
+    fn least_harmful_row(rows: &[usize], placed: &[(usize, usize, usize, usize)]) -> Option<usize> {
+        let mut grid = Grid::new(10, 6);
+        grid.set(1, 1, '─');
+        grid.set(1, 2, '▸');
+        let groups = [subgraph_at(0, 3, 10, 1)];
+        let context = placement(&grid, &[], &groups);
+        let candidates = rows.iter().map(|&row| (0, row));
+        least_harmful_position(candidates, (3, 1), placed, &context).map(|(_, row)| row)
+    }
+
+    #[test]
+    fn the_only_clean_candidate_wins() {
+        assert_eq!(least_harmful_row(&[3, 2, 1, 0], &[]), Some(0));
+    }
+
+    #[test]
+    fn without_a_clean_candidate_the_least_harmful_wins() {
+        assert_eq!(least_harmful_row(&[3, 2, 1], &[]), Some(1));
+        assert_eq!(least_harmful_row(&[3, 2], &[]), Some(2));
+        assert_eq!(least_harmful_row(&[3], &[]), Some(3));
+    }
+
+    #[test]
+    fn covering_another_label_is_never_chosen() {
+        let taken = [(0, 0, 3, 1)];
+        assert_eq!(least_harmful_row(&[0, 1], &taken), Some(1));
+        assert_eq!(least_harmful_row(&[0, 3], &taken), Some(3));
+        assert_eq!(least_harmful_row(&[0], &taken), None);
+    }
+
+    #[test]
+    fn equal_harm_goes_to_the_earliest_candidate() {
+        // Rows 4 and 5 are equally empty.
+        assert_eq!(least_harmful_row(&[1, 4, 5], &[]), Some(4));
+        assert_eq!(least_harmful_row(&[1, 5, 4], &[]), Some(5));
+    }
+
+    #[test]
+    fn positions_along_path_surround_each_cell() {
+        let around: Vec<_> = positions_along_path(&[(10, 5)], (4, 2)).collect();
+        let columns = [11, 6, 8];
+        let expected: Vec<_> = [&[5][..], &[4, 6], &[3, 7]]
+            .iter()
+            .flat_map(|rows| {
+                columns
+                    .iter()
+                    .flat_map(move |&c| rows.iter().map(move |&r| (c, r)))
+            })
+            .collect();
+        assert_eq!(around, expected);
+        // Near the origin nothing underflows.
+        assert!(positions_along_path(&[(0, 0)], (4, 2)).all(|(c, r)| c <= 1 && r <= 2));
+    }
+
+    /// A route that runs right along row 2, then far down column 8.
+    fn long_dogleg() -> Vec<(usize, usize)> {
+        (0..=8)
+            .map(|c| (c, 2))
+            .chain((3..=20).map(|r| (8, r)))
+            .collect()
+    }
+
+    #[test]
+    fn last_resort_looks_along_the_whole_path() {
+        let grid = Grid::new(30, 24);
+        // Covers every row the segment-anchored candidates reach.
+        let boxes = [(0, 0, 30, 9)];
+        let context = placement(&grid, &boxes, &[]);
+        let (col, row) = label_position(&long_dogleg(), "abcd", &mut Vec::new(), &context)
+            .expect("label placed");
+        assert!(row >= 9, "({col}, {row}) is inside the box");
+    }
+
+    #[test]
+    fn a_label_wider_than_the_grid_is_still_placed() {
+        let grid = Grid::new(3, 12);
+        let context = placement(&grid, &[], &[]);
+        let path = [(0, 5), (1, 5), (2, 5)];
+        let mut placed = Vec::new();
+        let position = label_position(&path, "abcdef", &mut placed, &context);
+        let (col, row) = position.expect("labels are never silently dropped");
+        assert_eq!(placed, [(col, row, 6, 1)]);
+    }
 }
