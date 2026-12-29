@@ -715,6 +715,23 @@ N0n -->|ffffffff| N4n";
     }
 
     #[test]
+    fn crossing_guard_keeps_a_preference_that_adds_no_crossing() {
+        let input = Captured::from_render(
+            "flowchart LR
+N0 --> N1
+N2 --> N0
+N2 --> N4
+N4 --> N0
+N1 --> N2",
+        );
+        let (preferred, plain, chosen) = input.crossings();
+        assert_eq!((preferred, plain, chosen), (1, 1, 1));
+        let paths = input.guarded().0;
+        assert_eq!(paths, input.pass(true));
+        assert_ne!(paths, input.pass(false), "the preference must matter here");
+    }
+
+    #[test]
     fn four_way_counter_sees_a_straight_crossing() {
         let across = Some(vec![(0, 1), (1, 1), (2, 1)]);
         let down = Some(vec![(1, 0), (1, 1), (1, 2)]);
