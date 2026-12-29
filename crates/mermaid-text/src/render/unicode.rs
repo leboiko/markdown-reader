@@ -1113,14 +1113,12 @@ pub(crate) fn render_emphasis(
     let mut prior_path_cells_by_pair: HashMap<(&str, &str), HashSet<(usize, usize)>> =
         HashMap::new();
 
+    // Stamp the tips and markers of every edge before placing any label, so
+    // that a label can avoid those of edges declared after its own.
     for (edge_idx, edge) in graph.edges.iter().enumerate() {
-        let Some(Some((src, dst))) = attach_points.get(edge_idx) else {
+        let Some(Some((src, _))) = attach_points.get(edge_idx) else {
             continue;
         };
-        let (src, _dst) = (*src, *dst);
-        let edge_pair = (edge.from.as_str(), edge.to.as_str());
-        let has_parallel_same_direction =
-            directed_pair_counts.get(&edge_pair).copied().unwrap_or(0) > 1;
         let edge_is_back = edge_is_back_flags[edge_idx];
         let horizontal_first = graph.direction.is_horizontal();
         let path = &paths[edge_idx];
@@ -1227,6 +1225,17 @@ pub(crate) fn render_emphasis(
                 grid.paint_fg_path(path, stroke);
             }
         }
+    }
+
+    for (edge_idx, edge) in graph.edges.iter().enumerate() {
+        if !matches!(attach_points.get(edge_idx), Some(Some(_))) {
+            continue;
+        }
+        let edge_pair = (edge.from.as_str(), edge.to.as_str());
+        let has_parallel_same_direction =
+            directed_pair_counts.get(&edge_pair).copied().unwrap_or(0) > 1;
+        let edge_is_back = edge_is_back_flags[edge_idx];
+        let path = &paths[edge_idx];
 
         // Compute edge label position using the actual routed path.
         if let (Some(lbl), Some(path)) = (&edge.label, path.as_ref())
@@ -2331,11 +2340,18 @@ struct LabelPlacementContext<'a> {
 ///   one column to the right of the segment midpoint.
 ///
 /// `placed` is a collision registry of already-committed bounding boxes
-/// `(col, row, display_width, height=1)`. On collision, up to 4 candidate
-/// positions are tried before the label is silently dropped.
+/// `(col, row, display_width, height)`. The position is chosen in up to three
+/// passes, each tried only if the one before finds nothing:
+///
+/// 1. the first candidate that is clean on every line ([`fits_cleanly`]),
+///    after moving it off its own edge's vertical leg ([`slide_off_leg`]);
+/// 2. the position doing the least harm ([`least_harmful_position`]), chosen
+///    among the candidates and the positions along the edge's own path;
+/// 3. the first candidate whose first line misses other labels and subgraph
+///    border cells.
 ///
 /// Returns `Some((col, row))` on success and updates `placed`. Returns `None`
-/// if no collision-free position was found.
+/// if the label cannot be placed by any pass.
 fn label_position(
     path: &[(usize, usize)],
     label: &str,
@@ -2372,86 +2388,164 @@ fn label_position(
         return None;
     }
 
-    // Pass A: avoid every visually-protected region — other labels,
-    // node interiors, node border rows (the `┌──┐` / `└──┘` rows),
-    // subgraph border cells (`╭╮╰╯─│`), positions where the label
-    // immediately abuts a path corner/junction glyph on either side,
-    // and positions where the label immediately abuts a subgraph wall
-    // (`│` at the left/right border column of any interior row).
-    //
-    // The corner-adjacency guard prevents `timeout reached─┘` and
-    // `─│ label text` artifacts where a path corner merges visually
-    // into the label text, making it hard to read where the label ends
-    // and the route begins.
-    //
-    // The wall-adjacency guard (B8) prevents labels from abutting the
-    // subgraph's interior `│` wall — `beat│` at the right edge reads
-    // as the label being cut off by the border.
-    //
-    // For multi-line labels each subsequent row (r+1, r+2, …) must also
-    // clear the subgraph border (B11): the second wrapped line must not
-    // fall on the subgraph bottom border or outside the subgraph.
-    for &(c, r) in &candidates {
-        // An offset horizontal approach can put the vertical leg under a label.
-        // Slide the candidate to its nearest side before checking other obstacles.
-        let mut c = c;
-        if context.horizontal_tails
-            && !context.edge_is_back
-            && lbl_h == 1
-            && let Some(leg) = path.windows(3).find(|leg| {
-                let (x, y) = leg[1];
-                y == r && (c..c + lbl_w).contains(&x) && leg[0].0 == x && leg[2].0 == x
+    let size = (lbl_w, lbl_h);
+    let clean = candidates.iter().find_map(|&(c, r)| {
+        let c = slide_off_leg(path, (c, r), size, context)?;
+        fits_cleanly((c, r), size, placed, context).then_some((c, r))
+    });
+    let position = clean
+        .or_else(|| {
+            let along_path = positions_along_path(path, size);
+            let all = candidates.iter().copied().chain(along_path);
+            least_harmful_position(all, size, placed, context)
+        })
+        // Nothing avoids both the other labels and the edge of the grid. A
+        // label is never silently dropped, so relax to the first line only,
+        // still keeping it off subgraph border cells.
+        .or_else(|| {
+            candidates.iter().copied().find(|&(c, r)| {
+                !collides(c, r, lbl_w, placed)
+                    && !label_spans_subgraph_border_cell(c, r, lbl_w, context.sg_bounds)
             })
-        {
-            let x = leg[1].0;
-            let right_fits = x + 1 + lbl_w <= context.grid.cols();
-            if right_fits && (x - c < lbl_w / 2 || x < lbl_w) {
-                c = x + 1;
-            } else if let Some(left) = x.checked_sub(lbl_w) {
-                c = left;
-            } else {
-                continue;
-            }
-        }
-        // Every line of the label must stay clear of anything it would paint over.
-        let lines_ok = (r..r + lbl_h).all(|line| {
-            !collides(c, line, lbl_w, placed)
-                && !overlaps_node_interior(c, line, lbl_w, context.node_rects)
-                && !overlaps_node_border_row(c, line, lbl_w, context.node_rects)
-                && !overlaps_subgraph_border(c, line, lbl_w, context.sg_bounds)
-                && !overlaps_arrow_tip(c, line, lbl_w, context.grid)
-        });
-        // Softer cosmetic checks apply to the first line only.
-        if lines_ok
-            && !overlaps_prior_path(c, r, lbl_w, context.prior_path_cells)
-            && !label_abuts_subgraph_right_wall(c, r, lbl_w, context.sg_bounds)
-            && !label_touches_path_corner(c, r, lbl_w, context.grid)
-        {
-            // Record height = lbl_h so the collision registry covers all rows.
-            placed.push((c, r, lbl_w, lbl_h));
-            return Some((c, r));
-        }
-    }
+        })?;
+    // Record the height so the collision registry covers all rows.
+    placed.push((position.0, position.1, lbl_w, lbl_h));
+    Some(position)
+}
 
-    // Pass B: relax the structural-overlap constraints as a last resort so
-    // that labels are never silently dropped.  Two labels on top of each other
-    // is unreadable, so `placed` (label–label collisions) is still respected.
-    // However, we keep one hard constraint even here: the label must not write
-    // OVER an actual subgraph border cell.  Writing text into `╰─╯` or `│`
-    // border glyphs destroys the subgraph outline (B5) — a broken box is worse
-    // than a slightly misplaced label.  `label_spans_subgraph_border_cell`
-    // performs the cell-level test; `overlaps_subgraph_border` (bounds-based)
-    // is NOT repeated here so that labels can sit immediately adjacent to a
-    // border when there is no other option.
-    for &(c, r) in &candidates {
-        if !collides(c, r, lbl_w, placed)
-            && !label_spans_subgraph_border_cell(c, r, lbl_w, context.sg_bounds)
-        {
-            placed.push((c, r, lbl_w, lbl_h));
-            return Some((c, r));
-        }
+/// Move a candidate that would sit on a vertical leg of its own edge to one
+/// side of that leg, and return the column to use.
+///
+/// An offset horizontal approach can put such a leg under any line of a label.
+/// The label goes to the right of the leg if the leg is in its left half or
+/// there is no room on the left, and to the left otherwise. Returns `None` if
+/// neither side has room. Back edges and graphs without horizontal tails keep
+/// the column unchanged.
+fn slide_off_leg(
+    path: &[(usize, usize)],
+    (col, row): (usize, usize),
+    (w, h): (usize, usize),
+    context: &LabelPlacementContext<'_>,
+) -> Option<usize> {
+    if !context.horizontal_tails || context.edge_is_back {
+        return Some(col);
     }
-    None
+    let leg = path.windows(3).find(|leg| {
+        let (x, y) = leg[1];
+        (row..row + h).contains(&y) && (col..col + w).contains(&x) && leg[0].0 == x && leg[2].0 == x
+    });
+    let Some(x) = leg.map(|leg| leg[1].0) else {
+        return Some(col);
+    };
+    let right_fits = x + 1 + w <= context.grid.cols();
+    if right_fits && (x - col < w / 2 || x < w) {
+        Some(x + 1)
+    } else {
+        x.checked_sub(w)
+    }
+}
+
+/// Return `true` if a `w` by `h` label at `(col, row)` paints over nothing it
+/// should not and does not read as part of a neighbouring line or wall.
+///
+/// Every line must stay clear of other labels, node boxes, subgraph borders
+/// and endpoint markers. The cosmetic checks apply to the first line only:
+/// prior parallel paths, the subgraph's right wall (`beat│`) and abutting path
+/// corners (`timeout reached─┘`).
+fn fits_cleanly(
+    (col, row): (usize, usize),
+    (w, h): (usize, usize),
+    placed: &[(usize, usize, usize, usize)],
+    context: &LabelPlacementContext<'_>,
+) -> bool {
+    (row..row + h).all(|line| {
+        !collides(col, line, w, placed)
+            && !overlaps_node_interior(col, line, w, context.node_rects)
+            && !overlaps_node_border_row(col, line, w, context.node_rects)
+            && !overlaps_subgraph_border(col, line, w, context.sg_bounds)
+            && !overlaps_endpoint_marker(col, line, w, context.grid)
+    }) && !overlaps_prior_path(col, row, w, context.prior_path_cells)
+        && !label_abuts_subgraph_right_wall(col, row, w, context.sg_bounds)
+        && !label_touches_path_corner(col, row, w, context.grid)
+}
+
+/// Positions beside, left of and centred on each cell of `path`, at row offsets
+/// up to the label height. They give the last-resort pass room that the
+/// segment-anchored candidates do not have, while keeping the label by its edge.
+fn positions_along_path(
+    path: &[(usize, usize)],
+    (w, h): (usize, usize),
+) -> impl Iterator<Item = (usize, usize)> {
+    path.iter().flat_map(move |&(x, y)| {
+        (0..=h).flat_map(move |dy| {
+            let rows = [y.checked_sub(dy), (dy > 0).then_some(y + dy)];
+            let cols = [x + 1, x.saturating_sub(w), x.saturating_sub(w / 2)];
+            cols.into_iter()
+                .flat_map(move |c| rows.into_iter().flatten().map(move |r| (c, r)))
+        })
+    })
+}
+
+// Harm done by covering one cell. The weights are far apart so that a label
+// gives up edge lines before box or marker cells, and those before a subgraph
+// border.
+/// A subgraph border is the only sign of which nodes belong together.
+const HARM_SUBGRAPH_BORDER: usize = 300;
+/// A broken box or a missing endpoint changes what the diagram says.
+const HARM_BOX_OR_MARKER: usize = 100;
+/// A covered stretch of line can still be followed around the text.
+const HARM_EDGE_LINE: usize = 1;
+
+/// Harm done by covering the cell at `(col, row)` with label text.
+fn cell_harm(col: usize, row: usize, context: &LabelPlacementContext<'_>) -> usize {
+    let in_box = |&(nc, nr, nw, nh): &(usize, usize, usize, usize)| {
+        (nc..nc + nw).contains(&col) && (nr..nr + nh).contains(&row)
+    };
+    let glyph = context.grid.get(col, row);
+    if label_spans_subgraph_border_cell(col, row, 1, context.sg_bounds) {
+        HARM_SUBGRAPH_BORDER
+    } else if context.node_rects.iter().any(in_box) || is_endpoint_marker(glyph) {
+        HARM_BOX_OR_MARKER
+    } else if glyph != ' ' {
+        HARM_EDGE_LINE
+    } else {
+        0
+    }
+}
+
+/// Score a `w` by `h` label at `(col, row)`: the summed harm of every cell of
+/// every line, so lower is better and `0` covers nothing.
+///
+/// Returns `None` for a position that is never acceptable, because a line
+/// overlaps another label or the label does not fit in the grid.
+fn label_harm(
+    (col, row): (usize, usize),
+    (w, h): (usize, usize),
+    placed: &[(usize, usize, usize, usize)],
+    context: &LabelPlacementContext<'_>,
+) -> Option<usize> {
+    if col + w > context.grid.cols()
+        || row + h > context.grid.rows()
+        || (row..row + h).any(|line| collides(col, line, w, placed))
+    {
+        return None;
+    }
+    let lines = (row..row + h).flat_map(|line| (col..col + w).map(move |c| (c, line)));
+    Some(lines.map(|(c, r)| cell_harm(c, r, context)).sum())
+}
+
+/// The acceptable candidate with the lowest [`label_harm`]; the earliest one
+/// wins a tie.
+fn least_harmful_position(
+    candidates: impl Iterator<Item = (usize, usize)>,
+    size: (usize, usize),
+    placed: &[(usize, usize, usize, usize)],
+    context: &LabelPlacementContext<'_>,
+) -> Option<(usize, usize)> {
+    candidates
+        .filter_map(|at| label_harm(at, size, placed, context).map(|harm| (harm, at)))
+        .min_by_key(|&(harm, _)| harm)
+        .map(|(_, at)| at)
 }
 
 fn overlaps_prior_path(
@@ -2466,16 +2560,23 @@ fn overlaps_prior_path(
     (col..col + w).any(|c| prior_path_cells.contains(&(c, row)))
 }
 
+/// Return `true` for an arrowhead glyph.
+fn is_arrow(ch: char) -> bool {
+    matches!(ch, arrow::LEFT | arrow::RIGHT | arrow::UP | arrow::DOWN)
+}
+
+/// Return `true` for any glyph that marks an edge endpoint: an arrowhead, `○`
+/// or `×`. Thick and dotted edges end in the same glyphs, and ASCII output is
+/// converted from them after layout.
+fn is_endpoint_marker(ch: char) -> bool {
+    is_arrow(ch) || matches!(ch, endpoint::CIRCLE | endpoint::CROSS)
+}
+
 /// Return `true` if a label of display width `w` at `(col, row)` would be
-/// painted over an arrowhead. All edges are routed before any label is placed,
-/// so the grid already holds every tip, including those of other edges.
-fn overlaps_arrow_tip(col: usize, row: usize, w: usize, grid: &Grid) -> bool {
-    (col..col + w).any(|c| {
-        matches!(
-            grid.get(c, row),
-            arrow::LEFT | arrow::RIGHT | arrow::UP | arrow::DOWN
-        )
-    })
+/// painted over an endpoint marker. Every edge's tips and markers are stamped
+/// before the first label is placed.
+fn overlaps_endpoint_marker(col: usize, row: usize, w: usize, grid: &Grid) -> bool {
+    (col..col + w).any(|c| is_endpoint_marker(grid.get(c, row)))
 }
 
 /// Return `true` if placing a label of display width `w` at `(col, row)`
@@ -2500,22 +2601,20 @@ fn label_touches_path_corner(col: usize, row: usize, w: usize, grid: &Grid) -> b
     const CORNERS: &[char] = &[
         '┘', '└', '┐', '┌', '┤', '├', '┬', '┴', '┼',
         // Thick/double variants used by some edges or borders.
-        '╯', '╰', '╮', '╭', // T-junctions that appear in back-edge routing.
-        '▴', '▾', '▸', '◂',
+        '╯', '╰', '╮', '╭',
         // Thick line styles: labels flush against these visually merge.
         '\u{2501}', '\u{2503}', // ━ ┃
         // Dotted line styles: same merge problem.
         '\u{2504}', '\u{2506}', '\u{254D}', '\u{254F}', // ┄ ┆ ╍ ╏
     ];
     // Cell one column before the label start.
-    if col > 0 && CORNERS.contains(&grid.get(col - 1, row)) {
+    // Arrowheads count too: text flush against one reads as part of it.
+    let merges = |ch| CORNERS.contains(&ch) || is_arrow(ch);
+    if col > 0 && merges(grid.get(col - 1, row)) {
         return true;
     }
     // Cell one column after the label end.
-    if CORNERS.contains(&grid.get(col + w, row)) {
-        return true;
-    }
-    false
+    merges(grid.get(col + w, row))
 }
 
 /// Generate the ordered list of `(col, row)` candidates to try for an edge
@@ -2780,7 +2879,7 @@ fn candidate_positions(
                 // Phase 3 fallback: append candidates from the LAST horizontal
                 // segment (destination-side / old behaviour) whenever the last
                 // segment differs from the longest in either row OR column
-                // bounds.  This gives Pass A a second chance to find a clean
+                // bounds.  This gives the clean pass a second chance to find a
                 // position using the pre-fix segment when all of the longest
                 // segment's candidates are blocked (e.g. by the B10 corner-
                 // adjacency guard that protects `panics┴` artifacts).
@@ -3196,9 +3295,9 @@ fn overlaps_node_border_row(
 /// padding: a label whose rightmost character falls at `right - 1`
 /// (one cell before the `│` wall) reads as `label│`, which the eye
 /// interprets as the label being cut off by the border (B8: `beat│`).
-/// Pass B omits this padding (to avoid silently dropping labels)
-/// but `label_spans_subgraph_border_cell` still guards Pass B against
-/// labels actually written ON a border cell.
+/// The later passes of [`label_position`] omit this padding (to avoid
+/// silently dropping labels) but still use
+/// `label_spans_subgraph_border_cell` to keep labels off border cells.
 fn overlaps_subgraph_border(
     col: usize,
     row: usize,
@@ -3251,8 +3350,8 @@ fn overlaps_subgraph_border(
 /// Only interior rows are checked; top/bottom rows are handled by
 /// [`overlaps_subgraph_border`].
 ///
-/// Applied only in **Pass A**.  Pass B may still use such positions as a last
-/// resort — a slightly clipped label is better than a missing one.
+/// Applied only by [`fits_cleanly`]. The later passes may still use such
+/// positions — a slightly clipped label is better than a missing one.
 fn label_abuts_subgraph_right_wall(
     col: usize,
     row: usize,
@@ -3283,12 +3382,12 @@ fn label_abuts_subgraph_right_wall(
 /// any character of the label to land on an actual subgraph border cell.
 ///
 /// Unlike [`overlaps_subgraph_border`] (which uses bounding-box geometry and
-/// is meant for Pass A's broad avoidance), this check is cell-level and is
-/// applied even in **Pass B** (last-resort placement).  Pass B relaxes most
-/// structural guards so that labels are never silently dropped, but writing
+/// is meant for [`fits_cleanly`]'s broad avoidance), this check is cell-level
+/// and is also used by the last-resort passes, which relax most structural
+/// guards so that labels are never silently dropped. Writing
 /// label characters *onto* subgraph border cells destroys the outline glyph —
 /// e.g., `╰─╯` becomes `╰te╯` when `te` lands on the `─` cells (B5).  A
-/// broken border is worse than a misplaced label, so this guard is always on.
+/// broken border is worse than a misplaced label.
 ///
 /// "Border cell" means: any cell in the subgraph's top/bottom rows or
 /// left/right column within the border height.
