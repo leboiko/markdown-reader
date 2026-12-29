@@ -19,10 +19,16 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   arrowheads when there is room to turn without competing for a routing lane
   (#70, #82, thanks @ppdbb). Any node shape qualifies. Diagrams containing
   subgraphs, dotted or thick edges, or links without a plain arrow keep the
-  previous routing, as do crowded fan-outs where lanes overlap.
-- Edge labels no longer overwrite another edge's arrowhead when a free
-  position exists, and every line of a multi-line label now avoids nodes and
-  other labels, not just the first (#82).
+  previous routing, as do crowded fan-outs where lanes overlap and layouts with
+  no room to turn (very narrow widths, `--native`, some RL diagrams). If the
+  preference would leave more four-way cells (`┼`) than routing without it,
+  the whole diagram keeps the previous routing; such diagrams are routed
+  twice.
+- Edge labels no longer overwrite arrowheads or `○`/`×` endpoint markers,
+  including those of edges drawn later, and every line of a multi-line label
+  now avoids nodes, other labels and the label's own edge, not just the first
+  line. When no clean position exists the label goes where it damages least
+  instead of the first position that fits (#82).
 
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 
