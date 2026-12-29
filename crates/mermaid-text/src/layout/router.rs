@@ -18,13 +18,34 @@
 //! This distributes short edges into clean channels before long edges need
 //! to route around them, reducing avoidable crossings.
 //!
+//! LR/RL flowcharts with only plain arrows also prefer a horizontal stroke in
+//! front of each tip. That preference is dropped for the whole diagram when it
+//! would add four-way cells (see [`route_all`]).
+//!
 //! The output is a `Vec<Option<Vec<(usize, usize)>>>` indexed by the
 //! **original** edge index from `graph.edges`, so downstream code can look up
 //! `paths[edge_idx]` without any remapping.
 
+use std::collections::HashMap;
+
 use crate::layout::Grid;
-use crate::layout::grid::{Attach, DIR_DOWN, DIR_UP};
+use crate::layout::grid::{Attach, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
 use crate::types::{Direction, EdgeEndpoint, EdgeStyle, Graph};
+
+/// Fewest columns between the attach points for a tail to be worth forcing:
+/// any closer and the turn hugs the source box, which looks detached.
+const MIN_TAIL_COL_GAP: usize = 3;
+
+/// Routed paths indexed by edge index.
+type Paths = Vec<Option<Vec<(usize, usize)>>>;
+
+/// The inputs shared by every routing pass over one diagram.
+struct RouteRequest<'a> {
+    graph: &'a Graph,
+    attach_points: &'a [Option<(Attach, Attach)>],
+    tip_for: &'a dyn Fn(usize) -> char,
+    is_back: &'a dyn Fn(usize) -> bool,
+}
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -35,6 +56,12 @@ use crate::types::{Direction, EdgeEndpoint, EdgeStyle, Graph};
 /// Edges are routed in ascending Manhattan-distance order. Each edge is tried
 /// through three strategies in order: straight line, single-bend L, and
 /// full A\* pathfinding.
+///
+/// Where [`supports_horizontal_tails`] holds, edges first prefer a horizontal
+/// stroke in front of the tip. One edge cannot see that its tail will force a
+/// *later* edge to cross it, so the finished diagram is judged as a whole: if
+/// it has more four-way cells than routing without the preference, the
+/// preference is discarded.
 ///
 /// # Arguments
 ///
@@ -59,108 +86,166 @@ pub(crate) fn route_all(
     attach_points: &[Option<(Attach, Attach)>],
     tip_for: impl Fn(usize) -> char,
     is_back: impl Fn(usize) -> bool,
-) -> Vec<Option<Vec<(usize, usize)>>> {
-    let n = graph.edges.len();
-    let mut paths: Vec<Option<Vec<(usize, usize)>>> = vec![None; n];
-
-    // Route shortest edges first: fewer cells between endpoints means fewer
-    // obstacles to compete with when claiming corridor space.
-    let order = order_edges(graph, attach_points);
-    let horizontal_first = graph.direction.is_horizontal();
-
-    let simple = supports_horizontal_tails(graph);
-    for edge_idx in order {
-        let Some(Some((src, dst))) = attach_points.get(edge_idx) else {
-            continue;
-        };
-        let (src, dst) = (*src, *dst);
-        let tip = tip_for(edge_idx);
-        let back = is_back(edge_idx);
-
-        let path = if back {
-            // Back-edges always use A* with high InnerArea cost to bias them
-            // toward the perimeter corridor. The fast-path checks don't apply
-            // because back-edges must avoid the diagram body.
-            grid.route_back_edge(src.col, src.row, dst.col, dst.row, horizontal_first, tip)
-        } else if let Some(p) = try_straight_route(grid, src, dst, horizontal_first, tip) {
-            Some(p)
-        } else if let Some(p) = try_l_route(
-            grid,
-            src,
-            dst,
-            horizontal_first,
-            tip,
-            // Closer than this, the turn would hug the source box instead.
-            simple
-                && src.col.abs_diff(dst.col) >= 3
-                && isolated_corridor(edge_idx, src, dst, attach_points, &is_back),
-        ) {
-            Some(p)
-        } else if let Some(p) = try_u_route(grid, src, dst, tip) {
-            Some(p)
-        } else {
-            grid.route_edge(src.col, src.row, dst.col, dst.row, horizontal_first, tip)
-        };
-
-        // Source-attach: only for TD/BT layouts whose route turns
-        // sideways at the source cell.
-        //
-        // The cell at the route's first position renders from its
-        // direction bits. For TD/BT layouts the source attach sits
-        // immediately below/above the box (against a horizontal `─`
-        // border). When the route's first step is also horizontal, the
-        // single-bit cell renders as `─`, which stacks confusingly
-        // beside the box's `─` border — both look like horizontal
-        // segments at adjacent rows. Adding the "back into box" UP/DOWN
-        // bit converts the cell to a corner glyph (`└ ┘ ┌ ┐`) that
-        // visibly exits the box border.
-        //
-        // Skipped for:
-        //   - vertical first steps (cell is `│`, sits cleanly next to
-        //     any box wall — no anchor needed)
-        //   - LR/RL layouts (the back-into-box bit would land on the
-        //     same axis as the route's first step, OR-ing into a
-        //     visual no-op `─` while still polluting the cell's
-        //     direction bits, which subtly increases edge_occupied
-        //     weight for downstream L-route cost calculations and
-        //     measurably worsens crossings on dense LR graphs)
-        //
-        // The 1.22.1 release added the anchor unconditionally, which
-        // produced spurious corners (`│┐` `│┘`) on every edge with a
-        // vertical first step (back-edges, mid-side attach points in
-        // LR layouts containing internal TB subgraphs).
-        if let Some(p) = &path
-            && p.len() >= 2
-        {
-            let (c0, r0) = p[0];
-            let (_, r1) = p[1];
-            let route_first_step_horizontal = r0 == r1;
-            if route_first_step_horizontal {
-                let anchor = match graph.direction {
-                    Direction::TopToBottom => Some(DIR_UP),
-                    Direction::BottomToTop => Some(DIR_DOWN),
-                    Direction::LeftToRight | Direction::RightToLeft => None,
-                };
-                if let Some(bits) = anchor {
-                    grid.add_dirs(c0, r0, bits);
-                }
-            }
-        }
-
-        paths[edge_idx] = path;
+) -> Paths {
+    #[cfg(test)]
+    tests::capture(grid, graph, attach_points, &tip_for, &is_back);
+    let request = RouteRequest {
+        graph,
+        attach_points,
+        tip_for: &tip_for,
+        is_back: &is_back,
+    };
+    if supports_horizontal_tails(graph) {
+        route_guarding_crossings(grid, &request)
+    } else {
+        route_pass(grid, &request, false)
     }
-
-    paths
 }
 
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-// Whole-graph gate for the horizontal-approach preference. Node shape does not
-// matter: attach points sit outside the box for every shape. Subgraphs and
-// styled edges stay on the existing router because their label placement is
-// tuned to its paths (labels end up flush against dotted lines or corners).
+/// Route with the tail preference, falling back to routing without it when the
+/// preference leaves more four-way cells. Ties keep the tails.
+fn route_guarding_crossings(grid: &mut Grid, request: &RouteRequest) -> Paths {
+    // The comparison pass needs the untouched canvas. Saving it and running the
+    // preferred pass in place costs a single clone on the usual, kept, path.
+    let untouched = grid.clone();
+    let preferred = route_pass(grid, request, true);
+    let preferred_crossings = count_four_way_cells(&preferred);
+    if preferred_crossings == 0 {
+        return preferred;
+    }
+    let mut plain_grid = untouched;
+    let plain = route_pass(&mut plain_grid, request, false);
+    if preferred_crossings <= count_four_way_cells(&plain) {
+        return preferred;
+    }
+    *grid = plain_grid;
+    plain
+}
+
+/// Count the cells whose paths together leave in all four directions: true
+/// crossings, and corners sharing a cell that read the same (`┼`).
+///
+/// Counted from the paths rather than from glyphs, which node borders and
+/// labels also use.
+fn count_four_way_cells(paths: &[Option<Vec<(usize, usize)>>]) -> usize {
+    const FOUR_WAY: u8 = DIR_UP | DIR_DOWN | DIR_LEFT | DIR_RIGHT;
+    let mut used: HashMap<(usize, usize), u8> = HashMap::new();
+    for step in paths.iter().flatten().flat_map(|p| p.windows(2)) {
+        *used.entry(step[0]).or_default() |= direction_bit(step[0], step[1]);
+        *used.entry(step[1]).or_default() |= direction_bit(step[1], step[0]);
+    }
+    used.values().filter(|&&dirs| dirs == FOUR_WAY).count()
+}
+
+/// Direction bit pointing from `from` towards its path neighbour `to`.
+fn direction_bit(from: (usize, usize), to: (usize, usize)) -> u8 {
+    if to.0 > from.0 {
+        DIR_RIGHT
+    } else if to.0 < from.0 {
+        DIR_LEFT
+    } else if to.1 > from.1 {
+        DIR_DOWN
+    } else {
+        DIR_UP
+    }
+}
+
+/// Route every edge once, drawing onto `grid`. `tails` turns the
+/// horizontal-approach preference on for the edges that have room for it.
+fn route_pass(grid: &mut Grid, request: &RouteRequest, tails: bool) -> Paths {
+    let mut paths: Paths = vec![None; request.graph.edges.len()];
+
+    // Route shortest edges first: fewer cells between endpoints means fewer
+    // obstacles to compete with when claiming corridor space.
+    for edge_idx in order_edges(request.graph, request.attach_points) {
+        let Some(Some((src, dst))) = request.attach_points.get(edge_idx) else {
+            continue;
+        };
+        let path = route_one(grid, request, edge_idx, (*src, *dst), tails);
+        if let Some(p) = &path {
+            anchor_source(grid, request.graph.direction, p);
+        }
+        paths[edge_idx] = path;
+    }
+
+    paths
+}
+
+/// Route one edge with the cheapest strategy that fits it.
+fn route_one(
+    grid: &mut Grid,
+    request: &RouteRequest,
+    edge_idx: usize,
+    (src, dst): (Attach, Attach),
+    tails: bool,
+) -> Option<Vec<(usize, usize)>> {
+    let horizontal_first = request.graph.direction.is_horizontal();
+    let tip = (request.tip_for)(edge_idx);
+    if (request.is_back)(edge_idx) {
+        // Back-edges always use A* with high InnerArea cost to bias them
+        // toward the perimeter corridor. The fast-path checks don't apply
+        // because back-edges must avoid the diagram body.
+        return grid.route_back_edge(src.col, src.row, dst.col, dst.row, horizontal_first, tip);
+    }
+    if let Some(p) = try_straight_route(grid, src, dst, horizontal_first, tip) {
+        return Some(p);
+    }
+    let prefer_tail = tails
+        && src.col.abs_diff(dst.col) >= MIN_TAIL_COL_GAP
+        && isolated_corridor(edge_idx, src, dst, request.attach_points, request.is_back);
+    try_l_route(grid, src, dst, horizontal_first, tip, prefer_tail)
+        .or_else(|| try_u_route(grid, src, dst, tip))
+        .or_else(|| grid.route_edge(src.col, src.row, dst.col, dst.row, horizontal_first, tip))
+}
+
+/// Source-attach: only for TD/BT layouts whose route turns sideways at the
+/// source cell.
+///
+/// The cell at the route's first position renders from its direction bits. For
+/// TD/BT layouts the source attach sits immediately below/above the box
+/// (against a horizontal `─` border). When the route's first step is also
+/// horizontal, the single-bit cell renders as `─`, which stacks confusingly
+/// beside the box's `─` border — both look like horizontal segments at adjacent
+/// rows. Adding the "back into box" UP/DOWN bit converts the cell to a corner
+/// glyph (`└ ┘ ┌ ┐`) that visibly exits the box border.
+///
+/// Skipped for:
+///   - vertical first steps (cell is `│`, sits cleanly next to any box wall —
+///     no anchor needed)
+///   - LR/RL layouts (the back-into-box bit would land on the same axis as the
+///     route's first step, OR-ing into a visual no-op `─` while still polluting
+///     the cell's direction bits, which subtly increases edge_occupied weight
+///     for downstream L-route cost calculations and measurably worsens
+///     crossings on dense LR graphs)
+///
+/// The 1.22.1 release added the anchor unconditionally, which produced spurious
+/// corners (`│┐` `│┘`) on every edge with a vertical first step (back-edges,
+/// mid-side attach points in LR layouts containing internal TB subgraphs).
+fn anchor_source(grid: &mut Grid, direction: Direction, path: &[(usize, usize)]) {
+    let [(c0, r0), (_, r1), ..] = *path else {
+        return;
+    };
+    if r0 != r1 {
+        return;
+    }
+    match direction {
+        Direction::TopToBottom => grid.add_dirs(c0, r0, DIR_UP),
+        Direction::BottomToTop => grid.add_dirs(c0, r0, DIR_DOWN),
+        Direction::LeftToRight | Direction::RightToLeft => {}
+    }
+}
+
+/// Whether the diagram as a whole may use the horizontal-approach preference:
+/// LR/RL, no subgraphs, and only plain solid arrows.
+///
+/// Node shape does not matter: attach points sit outside the box for every
+/// shape. Subgraphs and styled edges stay on the existing router because their
+/// label placement is tuned to its paths (labels end up flush against dotted
+/// lines or corners).
 pub(crate) fn supports_horizontal_tails(graph: &Graph) -> bool {
     graph.direction.is_horizontal()
         && graph.subgraphs.is_empty()
@@ -171,9 +256,12 @@ pub(crate) fn supports_horizontal_tails(graph: &Graph) -> bool {
         })
 }
 
-// Avoid competing for lanes in overlapping forward-edge corridors. A longer
-// incoming edge from another layer can turn outside this rectangle if it
-// enters the same column on a separate row.
+/// Whether no other forward edge competes for lanes inside this edge's
+/// bounding rectangle, so moving its turn cannot push that edge into it.
+///
+/// Back-edges are ignored (they run around the perimeter). A longer incoming
+/// edge from another layer can turn outside the rectangle if it enters the same
+/// column on a separate row.
 fn isolated_corridor(
     idx: usize,
     src: Attach,
@@ -260,6 +348,10 @@ fn try_straight_route(
 /// orientations have hard obstacles (NodeBox cells) blocking them.
 ///
 /// The grid is updated only when a route is found and accepted.
+///
+/// `prefer_tail` asks for a horizontal stroke in front of the tip. It only
+/// applies when the horizontal-first shape wins, and may move the bend or add
+/// one, since the path then comes from A\* with the tail penalty.
 fn try_l_route(
     grid: &mut Grid,
     src: Attach,
@@ -300,8 +392,7 @@ fn try_l_route(
         }
     };
     if prefer_tail && prefer_hv {
-        return grid
-            .route_edge_with_inner_cost(src.col, src.row, dst.col, dst.row, true, tip, 0.0, true);
+        return grid.route_edge_with_tail(src.col, src.row, dst.col, dst.row, tip);
     }
     grid.route_edge(src.col, src.row, dst.col, dst.row, prefer_hv, tip)
 }
@@ -494,7 +585,246 @@ fn min_max(a: usize, b: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Direction, Edge, Graph, Node, NodeShape};
+    use crate::types::{Direction, Edge, Graph, Node, NodeShape, Subgraph};
+    use std::cell::RefCell;
+
+    /// What a real render handed to [`route_all`], so a test can re-route the
+    /// same canvas with the preference forced on or off.
+    struct Captured {
+        grid: Grid,
+        graph: Graph,
+        attach_points: Vec<Option<(Attach, Attach)>>,
+        tips: Vec<char>,
+        back: Vec<bool>,
+    }
+
+    thread_local! {
+        static LAST_INPUT: RefCell<Option<Captured>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn capture(
+        grid: &Grid,
+        graph: &Graph,
+        attach_points: &[Option<(Attach, Attach)>],
+        tip_for: &dyn Fn(usize) -> char,
+        is_back: &dyn Fn(usize) -> bool,
+    ) {
+        let edges = 0..graph.edges.len();
+        LAST_INPUT.set(Some(Captured {
+            grid: grid.clone(),
+            graph: graph.clone(),
+            attach_points: attach_points.to_vec(),
+            tips: edges.clone().map(tip_for).collect(),
+            back: edges.map(is_back).collect(),
+        }));
+    }
+
+    impl Captured {
+        fn from_render(source: &str) -> Self {
+            LAST_INPUT.set(None);
+            crate::render(source).expect("fixture renders");
+            LAST_INPUT.take().expect("render routes a flowchart")
+        }
+
+        /// Paths from one unguarded pass.
+        fn pass(&self, tails: bool) -> Paths {
+            let request = RouteRequest {
+                graph: &self.graph,
+                attach_points: &self.attach_points,
+                tip_for: &|i| self.tips[i],
+                is_back: &|i| self.back[i],
+            };
+            route_pass(&mut self.grid.clone(), &request, tails)
+        }
+
+        /// Paths and canvas from the real, guarded entry point.
+        fn guarded(&self) -> (Paths, String) {
+            let mut grid = self.grid.clone();
+            let paths = route_all(
+                &mut grid,
+                &self.graph,
+                &self.attach_points,
+                |i| self.tips[i],
+                |i| self.back[i],
+            );
+            (paths, grid.render())
+        }
+
+        /// Four-way cells as `(with preference, without, chosen)`.
+        fn crossings(&self) -> (usize, usize, usize) {
+            (
+                count_four_way_cells(&self.pass(true)),
+                count_four_way_cells(&self.pass(false)),
+                count_four_way_cells(&self.guarded().0),
+            )
+        }
+    }
+
+    const ADDS_CROSSING_RL: &str = "flowchart RL
+N0n(N0n)
+N1n(N1n)
+N2n(N2n)
+N3n[N3n]
+N4n[(N4n)]
+N5n{N5n}
+N6n[(N6n)]
+N0n -->|aaa| N5n
+N0n --> N2n
+N2n -->|bbb| N1n
+N0n --> N1n
+N2n -->|ccccccc| N3n
+N3n --> N5n
+N3n --> N0n";
+
+    const ADDS_CROSSING_LR: &str = "flowchart LR
+N0n[(N0n)]
+N1n{N1n}
+N2n{N2n}
+N3n[(N3n)]
+N4n{N4n}
+N5n[(N5n)]
+N3n -->|aa| N4n
+N2n -->|bbbb| N3n
+N1n -->|cc| N4n
+N0n -->|ddd| N1n
+N3n --> N5n
+N1n -->|eeeee| N3n
+N0n -->|ffffffff| N4n";
+
+    #[test]
+    fn crossing_guard_drops_a_preference_that_adds_crossings() {
+        for source in [ADDS_CROSSING_RL, ADDS_CROSSING_LR] {
+            let input = Captured::from_render(source);
+            let (preferred, plain, chosen) = input.crossings();
+            // The fixture is only meaningful while the preference hurts it.
+            assert!(preferred > plain, "{preferred} vs {plain}:\n{source}");
+            assert_eq!(chosen, plain, "{source}");
+            // Grid and paths must come from the same pass.
+            let (paths, canvas) = input.guarded();
+            assert_eq!(paths, input.pass(false), "{source}");
+            let mut expected = input.grid.clone();
+            let request = RouteRequest {
+                graph: &input.graph,
+                attach_points: &input.attach_points,
+                tip_for: &|i| input.tips[i],
+                is_back: &|i| input.back[i],
+            };
+            route_pass(&mut expected, &request, false);
+            assert_eq!(canvas, expected.render(), "{source}");
+        }
+    }
+
+    #[test]
+    fn four_way_counter_sees_a_straight_crossing() {
+        let across = Some(vec![(0, 1), (1, 1), (2, 1)]);
+        let down = Some(vec![(1, 0), (1, 1), (1, 2)]);
+        assert_eq!(count_four_way_cells(&[across, None, down]), 1);
+    }
+
+    #[test]
+    fn four_way_counter_sees_two_corners_sharing_a_cell() {
+        let left_then_up = Some(vec![(0, 1), (1, 1), (1, 0)]);
+        let down_then_right = Some(vec![(1, 2), (1, 1), (2, 1)]);
+        assert_eq!(count_four_way_cells(&[left_then_up, down_then_right]), 1);
+    }
+
+    #[test]
+    fn four_way_counter_ignores_t_junctions_and_overlaps() {
+        let across = Some(vec![(0, 1), (1, 1), (2, 1)]);
+        let branch = Some(vec![(1, 1), (1, 2)]);
+        assert_eq!(count_four_way_cells(&[across.clone(), branch]), 0);
+        assert_eq!(count_four_way_cells(&[across.clone(), across]), 0);
+    }
+
+    #[test]
+    fn four_way_counter_gives_path_ends_only_one_direction() {
+        // Three arms meet where one path starts: still three directions.
+        let through = Some(vec![(1, 0), (1, 1), (1, 2)]);
+        let starts = Some(vec![(1, 1), (2, 1)]);
+        assert_eq!(count_four_way_cells(&[through.clone(), starts.clone()]), 0);
+        // The fourth arm ending there completes the cell.
+        let ends = Some(vec![(0, 1), (1, 1)]);
+        assert_eq!(count_four_way_cells(&[through, starts, ends]), 1);
+        assert_eq!(count_four_way_cells(&[None, Some(vec![(3, 3)])]), 0);
+    }
+
+    /// A graph the gate accepts, to be broken one condition at a time.
+    fn plain_arrows(direction: Direction) -> Graph {
+        let mut g = Graph::new(direction);
+        g.edges.push(Edge::new("A", "B", None));
+        g.edges.push(Edge::new("A", "C", None));
+        g
+    }
+
+    #[test]
+    fn tail_gate_accepts_plain_horizontal_graphs() {
+        for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+            assert!(supports_horizontal_tails(&plain_arrows(direction)));
+        }
+    }
+
+    #[test]
+    fn tail_gate_rejects_each_broken_condition() {
+        let rejects = |name: &str, break_it: fn(&mut Graph)| {
+            let mut g = plain_arrows(Direction::LeftToRight);
+            break_it(&mut g);
+            assert!(!supports_horizontal_tails(&g), "accepted {name}");
+        };
+        rejects("top-down", |g| g.direction = Direction::TopToBottom);
+        rejects("bottom-up", |g| g.direction = Direction::BottomToTop);
+        rejects("subgraph", |g| g.subgraphs.push(Subgraph::new("S", "S")));
+        // Only the second edge is changed: every edge must be checked.
+        rejects("dotted", |g| g.edges[1].style = EdgeStyle::Dotted);
+        rejects("thick", |g| g.edges[1].style = EdgeStyle::Thick);
+        rejects("start arrow", |g| g.edges[1].start = EdgeEndpoint::Arrow);
+        rejects("no end arrow", |g| g.edges[1].end = EdgeEndpoint::None);
+        rejects("circle end", |g| g.edges[1].end = EdgeEndpoint::Circle);
+    }
+
+    fn pair(a: (usize, usize), b: (usize, usize)) -> Option<(Attach, Attach)> {
+        let at = |(col, row)| Attach { col, row };
+        Some((at(a), at(b)))
+    }
+
+    /// Whether the edge (10,5)→(20,10) stays isolated next to `other`.
+    fn isolated_beside(other: Option<(Attach, Attach)>, other_is_back: bool) -> bool {
+        let mine = pair((10, 5), (20, 10));
+        let (src, dst) = mine.expect("pair is Some");
+        isolated_corridor(0, src, dst, &[mine, other], |j| j == 1 && other_is_back)
+    }
+
+    #[test]
+    fn corridor_is_shared_with_an_overlapping_forward_edge() {
+        assert!(!isolated_beside(pair((12, 6), (18, 8)), false));
+    }
+
+    #[test]
+    fn corridor_ignores_itself_missing_edges_and_back_edges() {
+        assert!(isolated_beside(None, false));
+        assert!(isolated_beside(pair((12, 6), (18, 8)), true));
+    }
+
+    #[test]
+    fn corridor_ignores_edges_wholly_outside_on_any_side() {
+        for (side, other) in [
+            ("above", pair((12, 0), (18, 4))),
+            ("below", pair((12, 11), (18, 14))),
+            ("left", pair((0, 6), (9, 8))),
+            ("right", pair((21, 6), (30, 8))),
+        ] {
+            assert!(isolated_beside(other, false), "{side}");
+        }
+    }
+
+    #[test]
+    fn corridor_allows_a_longer_edge_into_the_same_column_on_another_row() {
+        // Starts left of the rectangle and enters the target column below it.
+        assert!(isolated_beside(pair((0, 7), (20, 12)), false));
+        // Same, but entering a row inside the rectangle: they compete.
+        assert!(!isolated_beside(pair((0, 7), (20, 8)), false));
+        // Starting inside the rectangle's columns: they compete too.
+        assert!(!isolated_beside(pair((12, 7), (20, 12)), false));
+    }
 
     /// Construct a minimal two-node LR graph with one edge.
     fn two_node_lr() -> (Graph, Vec<Option<(Attach, Attach)>>) {
