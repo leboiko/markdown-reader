@@ -10,8 +10,7 @@
 //!    `(col, row)` positions.
 //! 3. Allocate a `Vec<Vec<char>>` canvas and paint class boxes via
 //!    `paint_class_box`.
-//! 4. Connect each relation pair with a Manhattan L-route drawn directly into
-//!    the `char` canvas.
+//! 4. Route relations on a separate obstacle grid using the shared A* router.
 //! 5. Paint class-diagram–specific endpoint glyphs (triangles, diamonds, arrows).
 //!
 //! # Default direction
@@ -33,8 +32,10 @@
 //! | Composition             | `◆`           | `#`            |
 //! | Aggregation             | `◇`           | `*`            |
 //! | Directed association    | `▸`/`▾`/`◂`/`▴` (existing arrow glyphs) | |
-//! | Plain / Dependency      | no tip glyph  |                |
+//! | Plain                   | no tip glyph  |                |
 
+use crate::layout::grid::{EdgeLineStyle, Grid};
+use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
 use crate::class::{Class, ClassDiagram, Member, RelKind, Relation};
@@ -76,14 +77,31 @@ pub fn render(chart: &ClassDiagram, _max_width: Option<usize>) -> String {
     }
 
     // 1. Compute per-class box geometry.
-    let boxes: Vec<BoxGeometry> = chart.classes.iter().map(compute_box_geometry).collect();
+    // Leave enough border cells for distinct relation endpoints, even on short names.
+    let mut degree = HashMap::new();
+    for rel in &chart.relations {
+        *degree.entry(&rel.from).or_insert(0) += 1;
+        *degree.entry(&rel.to).or_insert(0) += 1;
+    }
+    let boxes: Vec<_> = chart
+        .classes
+        .iter()
+        .map(|class| {
+            let mut geo = compute_box_geometry(class);
+            geo.box_width = geo
+                .box_width
+                .max(2 + degree.get(&class.name).copied().unwrap_or(0));
+            geo
+        })
+        .collect();
 
     // 2. Synthesise the internal Graph so we can reuse the layered layout.
     let graph = synthesise_graph(chart, &boxes);
 
     // 3. Run layout (TB direction).
     let config = LayoutConfig {
-        layer_gap: 4,
+        // Give busy fan-outs separate turn rows without unbounded vertical growth.
+        layer_gap: degree.values().copied().max().unwrap_or(0).clamp(4, 10),
         node_gap: 2,
         ..LayoutConfig::default()
     };
@@ -93,70 +111,70 @@ pub fn render(chart: &ClassDiagram, _max_width: Option<usize>) -> String {
         return String::new();
     }
 
-    // 4. Canvas dimensions.
-    let canvas_cols = positions
+    let bounds: HashMap<_, _> = boxes
         .iter()
-        .map(|(name, &(col, _row))| {
-            let w = boxes
-                .iter()
-                .find(|b| b.class_name == *name)
-                .map_or(0, |b| b.box_width);
-            col + w
+        .filter_map(|b| {
+            let &(x, y) = positions.get(&b.class_name)?;
+            Some((
+                b.class_name.as_str(),
+                Bounds {
+                    left: x,
+                    top: y,
+                    right: x + b.box_width - 1,
+                    bottom: y + b.box_height - 1,
+                },
+            ))
         })
-        .max()
-        .unwrap_or(1)
-        + BOX_GAP;
-
-    let canvas_rows = positions
-        .iter()
-        .map(|(name, &(_col, row))| {
-            let h = boxes
-                .iter()
-                .find(|b| b.class_name == *name)
-                .map_or(0, |b| b.box_height);
-            row + h
-        })
-        .max()
-        .unwrap_or(1)
-        + BOX_GAP;
-
-    let mut grid: Vec<Vec<char>> = vec![vec![' '; canvas_cols]; canvas_rows];
-    let mut combining_marks = std::collections::HashMap::new();
-
-    // 5. Paint class boxes.
-    for (class, geo) in chart.classes.iter().zip(boxes.iter()) {
-        let Some(&(col, row)) = positions.get(&class.name) else {
-            continue;
-        };
-        paint_class_box(&mut grid, &mut combining_marks, row, col, class, geo);
+        .collect();
+    let routes = plan_routes(chart, &bounds);
+    let margin = if routes.iter().any(|r| r.side) {
+        BOX_GAP + 1
+    } else {
+        0
+    };
+    let width = bounds.values().map(|b| b.right + 1).max().unwrap_or(1) + margin + BOX_GAP;
+    let height = bounds.values().map(|b| b.bottom + 1).max().unwrap_or(1) + BOX_GAP;
+    let mut grid = vec![vec![' '; width]; height];
+    let mut combining_marks = HashMap::new();
+    for (class, geo) in chart.classes.iter().zip(&boxes) {
+        if let Some(&(x, y)) = positions.get(&class.name) {
+            paint_class_box(&mut grid, &mut combining_marks, y, x + margin, class, geo);
+        }
     }
-
-    // 6. Paint relations as Manhattan polylines.
-    for rel in &chart.relations {
-        let Some(&(from_col, from_row)) = positions.get(&rel.from) else {
-            continue;
-        };
-        let Some(&(to_col, to_row)) = positions.get(&rel.to) else {
-            continue;
-        };
-        let from_geo = boxes.iter().find(|b| b.class_name == rel.from);
-        let to_geo = boxes.iter().find(|b| b.class_name == rel.to);
-        let (Some(fg), Some(tg)) = (from_geo, to_geo) else {
-            continue;
-        };
-        paint_relation(
-            &mut grid,
-            &mut combining_marks,
-            from_col,
-            from_row,
-            fg,
-            to_col,
-            to_row,
-            tg,
-            rel,
+    if routes.is_empty() {
+        return grid_to_string_with_marks(&grid, &combining_marks);
+    }
+    let mut lanes = Grid::new(width, height);
+    for b in bounds.values() {
+        lanes.mark_node_box(
+            b.left + margin,
+            b.top,
+            b.right - b.left + 1,
+            b.bottom - b.top + 1,
         );
     }
-
+    let mut labels = vec![];
+    for route in routes {
+        if let Some(path) = route.draw(&mut lanes, &mut grid, margin)
+            && let Some(label) = route.rel.label.as_deref().filter(|s| !s.is_empty())
+        {
+            labels.push((path, label));
+        }
+    }
+    // Wait until every edge is known before looking for free label cells.
+    for (path, label) in labels {
+        // Match the cell writer, which advances per scalar (including combining marks).
+        let width = label
+            .chars()
+            .filter_map(unicode_width::UnicodeWidthChar::width)
+            .sum();
+        let (x, y) = label_position(&grid, &lanes, &path, width);
+        let end = x + width;
+        if grid[y].len() < end {
+            grid[y].resize(end, ' ');
+        }
+        put_str_with_marks(&mut grid, &mut combining_marks, y, x, label);
+    }
     grid_to_string_with_marks(&grid, &combining_marks)
 }
 
@@ -391,236 +409,204 @@ fn format_member(m: &Member) -> String {
 // Relation painting
 // ---------------------------------------------------------------------------
 
-/// Paint a relation between two boxes as a Manhattan L-route directly on the
-/// character grid. The route goes from the nearest border midpoint of the
-/// source box to the nearest border midpoint of the target box.
-///
-/// Routing strategy:
-/// 1. Identify the best attach face on each box (based on which side is closer
-///    to the opposite box centre).
-/// 2. Draw a two-segment (L-shaped) or straight path between the attach points.
-/// 3. Paint endpoint glyphs for the relation kind.
-/// 4. Paint the optional label at the midpoint.
-#[allow(clippy::too_many_arguments)]
-fn paint_relation(
-    grid: &mut [Vec<char>],
-    marks: &mut std::collections::HashMap<(usize, usize), String>,
-    from_col: usize,
-    from_row: usize,
-    from_geo: &BoxGeometry,
-    to_col: usize,
-    to_row: usize,
-    to_geo: &BoxGeometry,
-    rel: &Relation,
-) {
-    // Midpoints of each box.
-    let from_cx = from_col + from_geo.box_width / 2;
-    let from_cy = from_row + from_geo.box_height / 2;
-    let to_cx = to_col + to_geo.box_width / 2;
-    let to_cy = to_row + to_geo.box_height / 2;
+type Cell = (usize, usize);
 
-    // Attach faces: prefer the face that is closest to the other box.
-    let dy = to_cy as isize - from_cy as isize;
-    let dx = to_cx as isize - from_cx as isize;
-
-    // Determine dominant axis for the first hop.
-    let line_ch = if rel.kind.is_dashed() { '┄' } else { '─' };
-    let vert_ch = if rel.kind.is_dashed() { '┆' } else { '│' };
-
-    if dy.abs() >= dx.abs() {
-        // Vertical dominant — prefer top/bottom attach.
-        let (from_ac, from_ar, to_ac, to_ar) = if dy > 0 {
-            // From is above To — exit from bottom, enter To's top.
-            let far = from_row + from_geo.box_height - 1;
-            (from_cx, far, to_cx, to_row)
-        } else {
-            // From is below To — exit from top, enter To's bottom.
-            (from_cx, from_row, to_cx, to_row + to_geo.box_height - 1)
-        };
-        draw_manhattan(grid, from_ac, from_ar, to_ac, to_ar, line_ch, vert_ch);
-        paint_endpoints(grid, from_ac, from_ar, to_ac, to_ar, rel, false);
-    } else {
-        // Horizontal dominant — prefer left/right attach.
-        let (from_ac, from_ar, to_ac, to_ar) = if dx > 0 {
-            // From is left of To — exit from right, enter To's left.
-            let far = from_col + from_geo.box_width - 1;
-            (far, from_cy, to_col, to_cy)
-        } else {
-            // From is right of To — exit from left, enter To's right.
-            (from_col, from_cy, to_col + to_geo.box_width - 1, to_cy)
-        };
-        draw_manhattan(grid, from_ac, from_ar, to_ac, to_ar, line_ch, vert_ch);
-        paint_endpoints(grid, from_ac, from_ar, to_ac, to_ar, rel, true);
-    }
-
-    // Paint optional label above the midpoint of the line.
-    if let Some(label) = &rel.label
-        && !label.is_empty()
-    {
-        // Label goes one row above the line's midpoint (in TB layout).
-        let mid_col = (from_cx + to_cx) / 2;
-        let mid_row = (from_row + from_geo.box_height / 2 + to_row + to_geo.box_height / 2) / 2;
-        let label_row = mid_row.saturating_sub(1);
-        put_str_with_marks(grid, marks, label_row, mid_col, label);
-    }
-}
-
-/// Draw a Manhattan (L-shaped or straight) path from `(c0, r0)` to `(c1, r1)`.
-///
-/// Uses vertical-then-horizontal routing: travel vertically from `r0` to `r1`,
-/// then horizontally to `c1`. This produces clean paths in a TB layout because
-/// the first hop exits the source box vertically.
-fn draw_manhattan(
-    grid: &mut [Vec<char>],
-    c0: usize,
-    r0: usize,
-    c1: usize,
-    r1: usize,
-    h_ch: char,
-    v_ch: char,
-) {
-    // Vertical segment: from r0 to r1 along column c0.
-    if r0 != r1 {
-        let (r_lo, r_hi) = if r0 < r1 { (r0, r1) } else { (r1, r0) };
-        for r in r_lo..=r_hi {
-            let cur = grid
-                .get(r)
-                .and_then(|row| row.get(c0))
-                .copied()
-                .unwrap_or(' ');
-            // Don't overwrite a horizontal line with a vertical glyph if already
-            // there — produce a cross junction instead.
-            let ch = junction(cur, v_ch, false);
-            put(grid, r, c0, ch);
-        }
-    }
-
-    // Horizontal segment: from c0 to c1 along row r1.
-    if c0 != c1 {
-        let (c_lo, c_hi) = if c0 < c1 { (c0, c1) } else { (c1, c0) };
-        for c in c_lo..=c_hi {
-            let cur = grid
-                .get(r1)
-                .and_then(|row| row.get(c))
-                .copied()
-                .unwrap_or(' ');
-            let ch = junction(cur, h_ch, true);
-            put(grid, r1, c, ch);
-        }
-    }
-}
-
-/// Compute the glyph for a cell where a new line crosses an existing one.
-///
-/// When `is_horizontal` is `true`, we're painting a horizontal segment;
-/// otherwise a vertical one. If the existing cell already has a perpendicular
-/// line, we produce `┼`; if same-axis, we keep the new glyph; if empty, we
-/// paint the new glyph.
-fn junction(existing: char, new_ch: char, is_horizontal: bool) -> char {
-    let h_chars = ['─', '┄', '━', '┼', '├', '┤', '┬', '┴'];
-    let v_chars = ['│', '┆', '┃', '┼', '├', '┤', '┬', '┴'];
-    let existing_is_h = h_chars.contains(&existing);
-    let existing_is_v = v_chars.contains(&existing);
-
-    if is_horizontal && existing_is_v {
-        // Horizontal line crossing a vertical — produce cross.
-        '┼'
-    } else if !is_horizontal && existing_is_h {
-        // Vertical line crossing a horizontal — produce cross.
-        '┼'
-    } else {
-        new_ch
-    }
-}
-
-/// Paint endpoint glyphs at the source (`from_ac, from_ar`) and target
-/// (`to_ac, to_ar`) attach points.
-///
-/// `horizontal` indicates the direction of the first segment:
-/// - `true`  → the line first goes horizontally (LR layout dominant)
-/// - `false` → the line first goes vertically (TB layout dominant)
-fn paint_endpoints(
-    grid: &mut [Vec<char>],
-    from_ac: usize,
-    from_ar: usize,
-    to_ac: usize,
-    to_ar: usize,
-    rel: &Relation,
-    horizontal: bool,
-) {
-    // Determine the travel direction at each attach point.
-    let from_dir = if horizontal {
-        if to_ac > from_ac {
-            Dir::Right
-        } else {
-            Dir::Left
-        }
-    } else if to_ar > from_ar {
-        Dir::Down
-    } else {
-        Dir::Up
-    };
-    let to_dir = from_dir.reverse();
-
-    match rel.kind {
-        RelKind::Inheritance | RelKind::Realization => {
-            // Hollow triangle `△` at the FROM end (the parent/interface).
-            // `A <|-- B` means from=A (parent), to=B (child).
-            put(grid, from_ar, from_ac, '△');
-        }
-        RelKind::Composition => {
-            // Filled diamond `◆` at the FROM end (the owner/whole).
-            put(grid, from_ar, from_ac, '◆');
-        }
-        RelKind::Aggregation => {
-            // Hollow diamond `◇` at the FROM end.
-            put(grid, from_ar, from_ac, '◇');
-        }
-        RelKind::AssociationDirected => {
-            // Arrow at the TO end.
-            put(grid, to_ar, to_ac, dir_arrow(to_dir));
-        }
-        RelKind::Dependency => {
-            // Dashed arrow at the TO end.
-            put(grid, to_ar, to_ac, dir_arrow(to_dir));
-        }
-        RelKind::AssociationPlain => {
-            // No endpoint glyphs.
-        }
-    }
-}
-
-/// Cardinal direction for glyph selection.
 #[derive(Clone, Copy)]
-enum Dir {
-    Up,
-    Down,
-    Left,
-    Right,
+struct Bounds {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
 }
 
-impl Dir {
-    /// Reverse (opposite) direction.
-    fn reverse(self) -> Self {
-        match self {
-            Self::Up => Self::Down,
-            Self::Down => Self::Up,
-            Self::Left => Self::Right,
-            Self::Right => Self::Left,
+struct Route<'a> {
+    rel: &'a Relation,
+    start: Cell,
+    end: Cell,
+    side: bool,
+    turn: Option<usize>,
+}
+
+fn plan_routes<'a>(chart: &'a ClassDiagram, boxes: &HashMap<&str, Bounds>) -> Vec<Route<'a>> {
+    let mut side_ports = HashSet::new();
+    let mut ports: HashMap<Cell, Vec<(usize, usize, bool)>> = HashMap::new();
+    let mut routes = vec![];
+    for rel in &chart.relations {
+        let (Some(&a), Some(&b)) = (boxes.get(rel.from.as_str()), boxes.get(rel.to.as_str()))
+        else {
+            continue;
+        };
+        // Give a long edge on the left boundary a separate approach, rather than
+        // sharing both ports with the chain it bypasses.
+        let side = a.left == 0
+            && b.left == 0
+            && a.top != b.top
+            && boxes
+                .values()
+                .any(|c| c.top > a.top.min(b.top) && c.top < a.top.max(b.top))
+            && !side_ports.contains(&(0, a.top + 1))
+            && !side_ports.contains(&(0, b.top + 1));
+        let (start, end) = if side {
+            side_ports.insert((0, a.top + 1));
+            side_ports.insert((0, b.top + 1));
+            ((0, a.top + 1), (0, b.top + 1))
+        } else {
+            let src = (a.left, if b.bottom < a.top { a.top } else { a.bottom });
+            let dst = (b.left, if a.bottom < b.top { b.top } else { b.bottom });
+            ports
+                .entry(src)
+                .or_default()
+                .push((b.left, routes.len(), true));
+            ports
+                .entry(dst)
+                .or_default()
+                .push((a.left, routes.len(), false));
+            (src, dst)
+        };
+        routes.push(Route {
+            rel,
+            start,
+            end,
+            side,
+            turn: None,
+        });
+    }
+    // Assign ports left to right in peer order to avoid crossing siblings.
+    for b in boxes.values() {
+        for y in [b.top, b.bottom] {
+            let Some(face) = ports.get_mut(&(b.left, y)) else {
+                continue;
+            };
+            face.sort_by_key(|p| p.0);
+            let width = b.right - b.left + 1;
+            let count = face.len();
+            let first = b.left + (width - count).div_ceil(2);
+            for (offset, &(peer_left, i, source)) in face.iter().enumerate() {
+                // Stagger fan-out turns in the gap. Outermost lines turn first.
+                let route = &mut routes[i];
+                if source && count > 1 && route.end.1 > y + count {
+                    let rank = if peer_left >= b.left {
+                        count - offset
+                    } else {
+                        offset + 1
+                    };
+                    route.turn = Some(y + rank);
+                }
+                let port = if source {
+                    &mut route.start
+                } else {
+                    &mut route.end
+                };
+                port.0 = first + offset;
+            }
         }
     }
+    routes.sort_by_key(|r| r.start.0.abs_diff(r.end.0) + r.start.1.abs_diff(r.end.1));
+    routes
 }
 
-/// Arrow glyph pointing in the direction of travel.
-fn dir_arrow(dir: Dir) -> char {
-    match dir {
-        Dir::Up => '▴',
-        Dir::Down => '▾',
-        Dir::Left => '◂',
-        Dir::Right => '▸',
+impl Route<'_> {
+    fn draw(&self, lanes: &mut Grid, grid: &mut [Vec<char>], margin: usize) -> Option<Vec<Cell>> {
+        let (x, y) = (self.start.0 + margin, self.start.1);
+        let (u, v) = (self.end.0 + margin, self.end.1);
+        let from = match self.rel.kind {
+            RelKind::Composition => '◆',
+            RelKind::Aggregation => '◇',
+            RelKind::Realization | RelKind::Inheritance => '△',
+            _ if self.side => '┤',
+            _ if y > v => '┴',
+            _ => '┬',
+        };
+        let directed = matches!(
+            self.rel.kind,
+            RelKind::AssociationDirected | RelKind::Dependency
+        );
+        let to = match (self.side, y < v, directed) {
+            (true, _, true) => '▸',
+            (true, _, false) => '┤',
+            (_, true, true) => '▾',
+            (_, true, false) => '┴',
+            (_, false, true) => '▴',
+            (_, false, false) => '┬',
+        };
+        // Try two bends in the inter-layer gap or outside margin first. Only
+        // search the full canvas if this would cross a box or an existing edge.
+        let middle = self
+            .turn
+            .unwrap_or(if y == v { y + 1 } else { (y + v) / 2 });
+        let bends = if self.side {
+            [(0, y), (0, v)]
+        } else {
+            [(x, middle), (u, middle)]
+        };
+        let candidate = polyline((x, y), bends, (u, v));
+        let path = if candidate[1..candidate.len() - 1]
+            .iter()
+            .all(|&(c, r)| lanes.edge_occupied_cost(c, r) == 0)
+        {
+            lanes.draw_path(candidate, to)?
+        } else {
+            lanes.route_edge(x, y, u, v, self.side, to)?
+        };
+        if self.rel.kind.is_dashed() {
+            lanes.overdraw_path_style(&path, EdgeLineStyle::Dotted);
+        }
+        for &(col, row) in &path {
+            if !lanes.is_node_box(col, row) {
+                put(grid, row, col, lanes.get(col, row));
+            }
+        }
+        put(grid, y, x, from);
+        put(grid, v, u, to);
+        Some(path)
     }
 }
 
+// Expand axis-aligned segments into the adjacent cells expected by Grid.
+fn polyline(start: Cell, bends: [Cell; 2], end: Cell) -> Vec<Cell> {
+    let mut path = vec![start];
+    let (mut x, mut y) = start;
+    for (u, v) in [bends[0], bends[1], end] {
+        while (x, y) != (u, v) {
+            x = x.saturating_add_signed((u as isize - x as isize).signum());
+            y = y.saturating_add_signed((v as isize - y as isize).signum());
+            path.push((x, y));
+        }
+    }
+    path
+}
+
+fn label_position(grid: &[Vec<char>], lanes: &Grid, path: &[Cell], w: usize) -> Cell {
+    let free = |x: usize, y: usize| {
+        x + w <= grid[y].len() && (x..x + w).all(|c| !lanes.is_node_box(c, y) && grid[y][c] == ' ')
+    };
+    let mut best = None;
+    for (i, &(x, y)) in path.iter().enumerate() {
+        if i == 0 || i + 1 == path.len() {
+            continue;
+        }
+        let vertical = path[i - 1].0 == x && path[i + 1].0 == x;
+        for (rank, col) in [Some(x + 1), x.checked_sub(w)]
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if free(col, y) {
+                let item = (!vertical, (2 * i).abs_diff(path.len() - 1), rank, y, col);
+                if best.is_none_or(|prev| item < prev) {
+                    best = Some(item);
+                }
+            }
+        }
+    }
+    if let Some((_, _, _, y, x)) = best {
+        return (x, y);
+    }
+    // Keep an oversized label intact rather than overwriting a class or
+    // clipping a wide glyph. Only the affected output line needs extending.
+    let (_, y) = path[path.len() / 2];
+    (grid[y].len() + 1, y)
+}
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
