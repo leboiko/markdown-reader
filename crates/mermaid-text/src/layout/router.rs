@@ -693,11 +693,11 @@ N0n -->|ffffffff| N4n";
 
     #[test]
     fn crossing_guard_drops_a_preference_that_adds_crossings() {
-        for source in [ADDS_CROSSING_RL, ADDS_CROSSING_LR] {
+        // Four-way cells as observed `(with preference, without)`.
+        for (source, counts) in [(ADDS_CROSSING_RL, (2, 1)), (ADDS_CROSSING_LR, (2, 1))] {
             let input = Captured::from_render(source);
             let (preferred, plain, chosen) = input.crossings();
-            // The fixture is only meaningful while the preference hurts it.
-            assert!(preferred > plain, "{preferred} vs {plain}:\n{source}");
+            assert_eq!((preferred, plain), counts, "{source}");
             assert_eq!(chosen, plain, "{source}");
             // Grid and paths must come from the same pass.
             let (paths, canvas) = input.guarded();
