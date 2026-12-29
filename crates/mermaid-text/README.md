@@ -548,9 +548,10 @@ plus a parallel 4-bit direction-mask layer. Each cell's direction mask encodes
 which sides have an outgoing line segment; a lookup table converts the mask to
 the correct box-drawing glyph (`┼`, `├`, `┤`, `┬`, `┴`, `─`, `│`, etc.)
 automatically. Edges are routed via A* pathfinding that treats node bounding
-boxes as hard obstacles and already-drawn edges as soft obstacles. Simple
-LR/RL flowcharts prefer a horizontal stroke before the arrowhead when
-there is room. In crowded layouts, avoiding crossings takes priority.
+boxes as hard obstacles and already-drawn edges as soft obstacles. LR/RL
+flowcharts with solid arrows and no subgraphs prefer a horizontal stroke before
+the arrowhead when there is room. In crowded layouts, avoiding crossings takes
+priority.
 After routing, styled (thick/dotted) edges overwrite the solid glyphs; endpoint
 markers (circle, cross, bidirectional arrows) are placed last.
 

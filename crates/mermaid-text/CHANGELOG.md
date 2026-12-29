@@ -15,8 +15,14 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
-- Simple LR/RL flowcharts prefer a horizontal stroke before arrowheads
-  when there is room to turn without competing for a routing lane (#70).
+- LR/RL flowcharts and state diagrams prefer a horizontal stroke before
+  arrowheads when there is room to turn without competing for a routing lane
+  (#70, #82, thanks @ppdbb). Any node shape qualifies. Diagrams containing
+  subgraphs, dotted or thick edges, or links without a plain arrow keep the
+  previous routing, as do crowded fan-outs where lanes overlap.
+- Edge labels no longer overwrite another edge's arrowhead when a free
+  position exists, and every line of a multi-line label now avoids nodes and
+  other labels, not just the first (#82).
 
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 

@@ -24,7 +24,7 @@
 
 use crate::layout::Grid;
 use crate::layout::grid::{Attach, DIR_DOWN, DIR_UP};
-use crate::types::{Direction, EdgeEndpoint, EdgeStyle, Graph, NodeShape};
+use crate::types::{Direction, EdgeEndpoint, EdgeStyle, Graph};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -90,6 +90,7 @@ pub(crate) fn route_all(
             dst,
             horizontal_first,
             tip,
+            // Closer than this, the turn would hug the source box instead.
             simple
                 && src.col.abs_diff(dst.col) >= 3
                 && isolated_corridor(edge_idx, src, dst, attach_points, &is_back),
@@ -156,14 +157,13 @@ pub(crate) fn route_all(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-// Keep composite, state and styled diagrams on the existing router.
+// Whole-graph gate for the horizontal-approach preference. Node shape does not
+// matter: attach points sit outside the box for every shape. Subgraphs and
+// styled edges stay on the existing router because their label placement is
+// tuned to its paths (labels end up flush against dotted lines or corners).
 pub(crate) fn supports_horizontal_tails(graph: &Graph) -> bool {
     graph.direction.is_horizontal()
         && graph.subgraphs.is_empty()
-        && graph
-            .nodes
-            .iter()
-            .all(|n| matches!(n.shape, NodeShape::Rectangle | NodeShape::Diamond))
         && graph.edges.iter().all(|e| {
             e.style == EdgeStyle::Solid
                 && e.start == EdgeEndpoint::None

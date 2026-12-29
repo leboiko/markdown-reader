@@ -2,9 +2,9 @@
 source: crates/mermaid-text/tests/regression_corpus.rs
 expression: constrained
 ---
-                            start
-╭─────╮       ╭──────╮─────────────┐╭─────────╮      pause    ╭────────╮
-(  ●  )──────▸│ Idle │             ▸│ Running │──────────────▸│ Paused │
+                           start
+╭─────╮       ╭──────╮───────────┐  ╭─────────╮      pause    ╭────────╮
+(  ●  )──────▸│ Idle │           └─▸│ Running │──────────────▸│ Paused │
 ╰─────╯       ╰───▴──╯│             ╰────▴────╯               ╰────────╯
                   │   │                  ┴┐                        ┘────┐
                   │   │                  ││                   ╭───────╮ │

@@ -2413,23 +2413,20 @@ fn label_position(
                 continue;
             }
         }
-        // Check the first (and only, for single-line) row.
-        let row_ok = !collides(c, r, lbl_w, placed)
-            && !overlaps_prior_path(c, r, lbl_w, context.prior_path_cells)
-            && !overlaps_node_interior(c, r, lbl_w, context.node_rects)
-            && !overlaps_node_border_row(c, r, lbl_w, context.node_rects)
-            && !overlaps_subgraph_border(c, r, lbl_w, context.sg_bounds)
-            && !label_abuts_subgraph_right_wall(c, r, lbl_w, context.sg_bounds)
-            && !label_touches_path_corner(c, r, lbl_w, context.grid);
-        if !row_ok {
-            continue;
-        }
-        // For multi-line labels, guard every additional line row.
-        let extra_rows_ok = (1..lbl_h).all(|dr| {
-            let rr = r + dr;
-            !overlaps_subgraph_border(c, rr, lbl_w, context.sg_bounds)
+        // Every line of the label must stay clear of anything it would paint over.
+        let lines_ok = (r..r + lbl_h).all(|line| {
+            !collides(c, line, lbl_w, placed)
+                && !overlaps_node_interior(c, line, lbl_w, context.node_rects)
+                && !overlaps_node_border_row(c, line, lbl_w, context.node_rects)
+                && !overlaps_subgraph_border(c, line, lbl_w, context.sg_bounds)
+                && !overlaps_arrow_tip(c, line, lbl_w, context.grid)
         });
-        if extra_rows_ok {
+        // Softer cosmetic checks apply to the first line only.
+        if lines_ok
+            && !overlaps_prior_path(c, r, lbl_w, context.prior_path_cells)
+            && !label_abuts_subgraph_right_wall(c, r, lbl_w, context.sg_bounds)
+            && !label_touches_path_corner(c, r, lbl_w, context.grid)
+        {
             // Record height = lbl_h so the collision registry covers all rows.
             placed.push((c, r, lbl_w, lbl_h));
             return Some((c, r));
@@ -2467,6 +2464,18 @@ fn overlaps_prior_path(
         return false;
     };
     (col..col + w).any(|c| prior_path_cells.contains(&(c, row)))
+}
+
+/// Return `true` if a label of display width `w` at `(col, row)` would be
+/// painted over an arrowhead. All edges are routed before any label is placed,
+/// so the grid already holds every tip, including those of other edges.
+fn overlaps_arrow_tip(col: usize, row: usize, w: usize, grid: &Grid) -> bool {
+    (col..col + w).any(|c| {
+        matches!(
+            grid.get(c, row),
+            arrow::LEFT | arrow::RIGHT | arrow::UP | arrow::DOWN
+        )
+    })
 }
 
 /// Return `true` if placing a label of display width `w` at `(col, row)`
