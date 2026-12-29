@@ -24,7 +24,7 @@
 
 use crate::layout::Grid;
 use crate::layout::grid::{Attach, DIR_DOWN, DIR_UP};
-use crate::types::{Direction, Graph};
+use crate::types::{Direction, EdgeEndpoint, EdgeStyle, Graph, NodeShape};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -68,6 +68,7 @@ pub(crate) fn route_all(
     let order = order_edges(graph, attach_points);
     let horizontal_first = graph.direction.is_horizontal();
 
+    let simple = supports_horizontal_tails(graph);
     for edge_idx in order {
         let Some(Some((src, dst))) = attach_points.get(edge_idx) else {
             continue;
@@ -83,7 +84,16 @@ pub(crate) fn route_all(
             grid.route_back_edge(src.col, src.row, dst.col, dst.row, horizontal_first, tip)
         } else if let Some(p) = try_straight_route(grid, src, dst, horizontal_first, tip) {
             Some(p)
-        } else if let Some(p) = try_l_route(grid, src, dst, horizontal_first, tip) {
+        } else if let Some(p) = try_l_route(
+            grid,
+            src,
+            dst,
+            horizontal_first,
+            tip,
+            simple
+                && src.col.abs_diff(dst.col) >= 3
+                && isolated_corridor(edge_idx, src, dst, attach_points, &is_back),
+        ) {
             Some(p)
         } else if let Some(p) = try_u_route(grid, src, dst, tip) {
             Some(p)
@@ -145,6 +155,47 @@ pub(crate) fn route_all(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+// Keep composite, state and styled diagrams on the existing router.
+pub(crate) fn supports_horizontal_tails(graph: &Graph) -> bool {
+    graph.direction.is_horizontal()
+        && graph.subgraphs.is_empty()
+        && graph
+            .nodes
+            .iter()
+            .all(|n| matches!(n.shape, NodeShape::Rectangle | NodeShape::Diamond))
+        && graph.edges.iter().all(|e| {
+            e.style == EdgeStyle::Solid
+                && e.start == EdgeEndpoint::None
+                && e.end == EdgeEndpoint::Arrow
+        })
+}
+
+// Avoid competing for lanes in overlapping forward-edge corridors. A longer
+// incoming edge from another layer can turn outside this rectangle if it
+// enters the same column on a separate row.
+fn isolated_corridor(
+    idx: usize,
+    src: Attach,
+    dst: Attach,
+    points: &[Option<(Attach, Attach)>],
+    is_back: impl Fn(usize) -> bool,
+) -> bool {
+    let (left, right) = min_max(src.col, dst.col);
+    let (top, bottom) = min_max(src.row, dst.row);
+    points.iter().enumerate().all(|(j, pair)| {
+        let Some((a, b)) = pair else { return true };
+        idx == j
+            || is_back(j)
+            || (b.col == dst.col
+                && (a.col < left || a.col > right)
+                && (b.row < top || b.row > bottom))
+            || a.row.max(b.row) < top
+            || a.row.min(b.row) > bottom
+            || a.col.max(b.col) < left
+            || a.col.min(b.col) > right
+    })
+}
 
 /// Order edge indices by ascending Manhattan distance between their attach
 /// points. Edges with no attach point (missing position data) are appended
@@ -215,6 +266,7 @@ fn try_l_route(
     dst: Attach,
     horizontal_first: bool,
     tip: char,
+    prefer_tail: bool,
 ) -> Option<Vec<(usize, usize)>> {
     if src.col == dst.col || src.row == dst.row {
         // Degenerate L (already straight) — handled by try_straight_route or A*.
@@ -247,6 +299,10 @@ fn try_l_route(
             horizontal_first
         }
     };
+    if prefer_tail && prefer_hv {
+        return grid
+            .route_edge_with_inner_cost(src.col, src.row, dst.col, dst.row, true, tip, 0.0, true);
+    }
     grid.route_edge(src.col, src.row, dst.col, dst.row, prefer_hv, tip)
 }
 

@@ -1439,6 +1439,7 @@ impl Grid {
             horizontal_first,
             arrow_direction,
             0.0,
+            false,
         )
     }
 
@@ -1472,6 +1473,7 @@ impl Grid {
             horizontal_first,
             arrow_direction,
             BACK_EDGE_INNER_COST,
+            false,
         )
     }
 
@@ -1479,7 +1481,7 @@ impl Grid {
     /// `inner_area_cost` is added per cell when the path crosses an
     /// `Obstacle::InnerArea` (zero for forward edges).
     #[allow(clippy::too_many_arguments)]
-    fn route_edge_with_inner_cost(
+    pub(super) fn route_edge_with_inner_cost(
         &mut self,
         col1: usize,
         row1: usize,
@@ -1488,6 +1490,7 @@ impl Grid {
         horizontal_first: bool,
         arrow_direction: char,
         inner_area_cost: f32,
+        prefer_tail: bool,
     ) -> Option<Vec<(usize, usize)>> {
         // Cost constants.
         //
@@ -1592,6 +1595,11 @@ impl Grid {
                     step += CORNER_PENALTY;
                 }
 
+                // Arriving vertically at the tip or its preceding cell saves a bend,
+                // but leaves no horizontal stroke. Price this above one bend but below a crossing.
+                if prefer_tail && !moving_horizontal && nr == row2 && nc.abs_diff(col2) < 2 {
+                    step += 2.0 * CORNER_PENALTY;
+                }
                 let new_g = current.g_cost + step;
                 if new_g < g_cost[nr][nc] {
                     g_cost[nr][nc] = new_g;

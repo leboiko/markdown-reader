@@ -1107,6 +1107,7 @@ pub(crate) fn render_emphasis(
     // Each entry is `(col, row, label_text, color)`.
     let mut pending_labels: Vec<(usize, usize, String, Option<crate::types::Rgb>, usize)> =
         Vec::new();
+    let horizontal_tails = router::supports_horizontal_tails(graph);
     // Collision registry: `(col, row, display_width, height)` of committed labels.
     let mut placed_labels: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut prior_path_cells_by_pair: HashMap<(&str, &str), HashSet<(usize, usize)>> =
@@ -1239,6 +1240,7 @@ pub(crate) fn render_emphasis(
                     .then(|| prior_path_cells_by_pair.get(&edge_pair))
                     .flatten();
                 let label_context = LabelPlacementContext {
+                    horizontal_tails,
                     dir: edge_effective_dirs
                         .get(edge_idx)
                         .copied()
@@ -2305,6 +2307,7 @@ fn draw_label_centred(
 // ---------------------------------------------------------------------------
 
 struct LabelPlacementContext<'a> {
+    horizontal_tails: bool,
     dir: Direction,
     node_rects: &'a [(usize, usize, usize, usize)],
     sg_bounds: &'a [SubgraphBounds],
@@ -2389,6 +2392,27 @@ fn label_position(
     // clear the subgraph border (B11): the second wrapped line must not
     // fall on the subgraph bottom border or outside the subgraph.
     for &(c, r) in &candidates {
+        // An offset horizontal approach can put the vertical leg under a label.
+        // Slide the candidate to its nearest side before checking other obstacles.
+        let mut c = c;
+        if context.horizontal_tails
+            && !context.edge_is_back
+            && lbl_h == 1
+            && let Some(leg) = path.windows(3).find(|leg| {
+                let (x, y) = leg[1];
+                y == r && (c..c + lbl_w).contains(&x) && leg[0].0 == x && leg[2].0 == x
+            })
+        {
+            let x = leg[1].0;
+            let right_fits = x + 1 + lbl_w <= context.grid.cols();
+            if right_fits && (x - c < lbl_w / 2 || x < lbl_w) {
+                c = x + 1;
+            } else if let Some(left) = x.checked_sub(lbl_w) {
+                c = left;
+            } else {
+                continue;
+            }
+        }
         // Check the first (and only, for single-line) row.
         let row_ok = !collides(c, r, lbl_w, placed)
             && !overlaps_prior_path(c, r, lbl_w, context.prior_path_cells)

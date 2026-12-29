@@ -10,7 +10,7 @@ No existing implementation PR was found: open PRs are dependency updates, and th
 
 The first regression ran before implementation and failed at the upper LR arrow, column 9: the preceding cell was a space, expected `─`. The tests require exactly three destination arrows, so deleting an arrow cannot satisfy the assertion. Extended reproduction also covers RL, fan-in and the labelled decision/back-edge example in both character sets.
 
-Run `scripts/reproduce-issue70.sh`. It builds a temporary standalone test crate against this checkout and exits nonzero while the bug remains. It does not add ignored or failing tests to the normal workspace suite.
+Run `scripts/reproduce-issue70.sh`. The original standalone reproduction now runs as the `issue_70_arrow_approaches` integration test in the normal workspace suite.
 
 ## Reverted attempt: eager dogleg routing
 
@@ -20,10 +20,10 @@ Routing every non-aligned horizontal edge through an H-V-H lane fixed the reprod
 
 Moving only an already-selected path's final vertical run two columns upstream also fixed the three LR/RL reproductions. It still changed 20 snapshots and failed the node-halo regression. Crossings increased from 5 to 11 for dense bipartite graphs, from 8 to 9 at a subgraph boundary, and from 1 to 2 for dense fan-out. This implementation is also reverted; no runtime change or snapshot update ships.
 
-## Decision
+## Original investigation decision
 
 Issue #70 is confirmed and remains open. Neither attempted local correction met the declared scope or zero-regression requirement. A proposed next direction is to integrate destination-approach constraints into path selection and crossing costs, rather than rewriting the chosen path afterward; these experiments do not establish that this is the only safe solution. This investigation does not expand the agreed scope or create a follow-up issue. The existing topology/crossings corpus must remain the acceptance gate alongside the exact arrow-tail reproduction.
 
 ## Validation
 
-Final workspace checks and review are recorded in the PR review report. The standalone reproduction is expected to fail until the routing defect is fixed; its failure is evidence, not a green gate.
+Final workspace checks and review are recorded in the PR review report. The standalone reproduction failed before the path-selection change.

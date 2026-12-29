@@ -3,7 +3,7 @@ source: crates/mermaid-text/tests/regression_corpus.rs
 expression: constrained
 ---
 ┌───┐               ┌───┐
-│ A │────┐┌───┐    ▸│ C │
-└─▴─┘    ▸│ B │────┘└─┬─┘
+│ A │──┐  ┌───┐  ┌─▸│ C │
+└─▴─┘  └─▸│ B │──┘  └─┬─┘
   │       └───┘       ┘
   └───────────────────┘
