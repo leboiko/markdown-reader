@@ -5406,14 +5406,37 @@ if_state --> False: !condition";
         assert!(row >= 9, "({col}, {row}) is inside the box");
     }
 
-    #[test]
-    fn a_label_wider_than_the_grid_is_still_placed() {
+    /// Place a label too wide for a three-column grid whose only node box
+    /// covers everything, so neither the clean pass nor the least-harm pass can
+    /// take it.
+    fn place_oversized(
+        placed: &mut Vec<(usize, usize, usize, usize)>,
+        sg_bounds: &[SubgraphBounds],
+    ) -> Option<(usize, usize)> {
         let grid = Grid::new(3, 12);
-        let context = placement(&grid, &[], &[]);
-        let path = [(0, 5), (1, 5), (2, 5)];
+        let boxes = [(0, 0, 9, 12)];
+        let context = placement(&grid, &boxes, sg_bounds);
+        label_position(&[(0, 5), (1, 5), (2, 5)], "abcdef", placed, &context)
+    }
+
+    #[test]
+    fn a_label_that_fits_nowhere_is_still_placed() {
         let mut placed = Vec::new();
-        let position = label_position(&path, "abcdef", &mut placed, &context);
-        let (col, row) = position.expect("labels are never silently dropped");
+        let (col, row) =
+            place_oversized(&mut placed, &[]).expect("labels are never silently dropped");
         assert_eq!(placed, [(col, row, 6, 1)]);
+    }
+
+    #[test]
+    fn the_final_fallback_still_avoids_labels_and_subgraph_borders() {
+        let (_, first) = place_oversized(&mut Vec::new(), &[]).expect("placed");
+
+        let mut taken = vec![(0, first, 9, 1)];
+        let (_, row) = place_oversized(&mut taken, &[]).expect("placed");
+        assert_ne!(row, first, "written over another label");
+
+        let border = [subgraph_at(0, first, 9, 1)];
+        let (_, row) = place_oversized(&mut Vec::new(), &border).expect("placed");
+        assert_ne!(row, first, "written over a subgraph border");
     }
 }
