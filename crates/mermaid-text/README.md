@@ -493,7 +493,9 @@ Animal <|-- Dog : inherits
 
 Class boxes render with visibility glyphs (`+`, `-`, `#`, `~`), typed
 attributes and methods, and optional static (`$`) and abstract (`*`)
-suffixes. All seven relationship kinds are supported:
+suffixes. Relations turn in the gaps between classes or route around
+intervening boxes. Long labels can extend the output width rather than
+obscuring a class. All seven relationship kinds are supported:
 
 | Mermaid syntax | Kind | Endpoint glyph |
 |---|---|---|
