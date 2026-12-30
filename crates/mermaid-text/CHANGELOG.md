@@ -13,6 +13,21 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   Markdown-string emphasis. Plain output omits markup; colored output preserves
   bold and italic alongside foreground/background colors (#69).
 
+### Fixed
+
+- The native layout (`LayoutBackend::Native`, `--native`) now renders one
+  source the same way every time. Two decisions followed hash-map iteration
+  order: the order of long edges' stand-in nodes in a layer, and the order of
+  members of a subgraph with its own direction that no edge orders.
+
+### Known limitations
+
+- With the default layout, a flowchart containing a subgraph can still come
+  out differently from one render to the next when a subgraph block and
+  another node tie for position in a layer (about 8% of random subgraph
+  graphs; none of the repository's fixtures). The cause is in `ascii-dag`
+  0.9.1 and is fixed in 0.10.1; see `docs/issues/layout-determinism.md`.
+
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 
 ### Fixed

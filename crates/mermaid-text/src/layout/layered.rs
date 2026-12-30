@@ -229,12 +229,13 @@ pub fn layout(graph: &Graph, config: &LayoutConfig) -> LayoutResult {
         order_within_layers_augmented(graph, &layers, &augmented_edges, &dummy_ids);
     // Strip dummies from each layer's bucket before geometry — they were
     // ranking-only, never meant to be drawn.
+    let is_dummy: std::collections::HashSet<&str> = dummy_ids.iter().map(String::as_str).collect();
     let ordered: Vec<Vec<String>> = ordered_with_dummies
         .into_iter()
         .map(|layer| {
             layer
                 .into_iter()
-                .filter(|id| !dummy_ids.contains(id))
+                .filter(|id| !is_dummy.contains(id.as_str()))
                 .collect()
         })
         .collect();
@@ -426,16 +427,18 @@ fn assign_layers(graph: &Graph) -> HashMap<String, usize> {
 /// unit-length segments through dummy nodes, one per intermediate layer.
 ///
 /// Returns `(augmented_edges, dummy_ids)`. The dummy IDs are also inserted
-/// into `layers` (mutating it) so callers can bucket them by rank.
+/// into `layers` (mutating it) so callers can bucket them by rank. They come
+/// back in creation order, because the order they are bucketed in decides
+/// barycenter ties: a hash set here made one input render several ways.
 ///
 /// Dummy IDs use a sentinel prefix (`__mermaid_text_dummy__`) chosen to be
 /// unlikely to collide with any user-declared node ID.
 fn augment_long_edges(
     edges: &[(String, String)],
     layers: &mut HashMap<String, usize>,
-) -> (Vec<(String, String)>, std::collections::HashSet<String>) {
+) -> (Vec<(String, String)>, Vec<String>) {
     let mut augmented = Vec::with_capacity(edges.len());
-    let mut dummy_ids = std::collections::HashSet::new();
+    let mut dummy_ids = Vec::new();
     let mut next_dummy = 0usize;
     for (from, to) in edges {
         let from_layer = match layers.get(from) {
@@ -464,7 +467,7 @@ fn augment_long_edges(
             next_dummy += 1;
             layers.insert(dummy_id.clone(), inter_layer);
             augmented.push((prev.clone(), dummy_id.clone()));
-            dummy_ids.insert(dummy_id.clone());
+            dummy_ids.push(dummy_id.clone());
             prev = dummy_id;
         }
         augmented.push((prev, to.clone()));
@@ -480,7 +483,7 @@ fn order_within_layers_augmented(
     graph: &Graph,
     layers: &HashMap<String, usize>,
     edges: &[(String, String)],
-    dummy_ids: &std::collections::HashSet<String>,
+    dummy_ids: &[String],
 ) -> Vec<Vec<String>> {
     let max_layer = layers.values().copied().max().unwrap_or(0);
     let num_layers = max_layer + 1;
@@ -616,10 +619,12 @@ fn order_buckets_inner(
                         *in_degree.entry(edge.to.as_str()).or_default() += 1;
                     }
                 }
-                let mut queue: std::collections::VecDeque<&str> = in_degree
+                // Seed in layer order, not hash-map order: members that no
+                // edge orders must come out the same on every render.
+                let mut queue: std::collections::VecDeque<&str> = internal_ids
                     .iter()
-                    .filter(|(_, d)| **d == 0)
-                    .map(|(&n, _)| n)
+                    .map(String::as_str)
+                    .filter(|id| in_degree.get(id).copied().unwrap_or(0) == 0)
                     .collect();
                 let mut topo: Vec<String> = Vec::new();
                 while let Some(node) = queue.pop_front() {
