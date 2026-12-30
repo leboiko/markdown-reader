@@ -2,9 +2,7 @@
 source: crates/mermaid-text/tests/snapshots.rs
 expression: out
 ---
-   ┌───┐       ┌─────┐
-   │ A │──────▸│ Sub │
- ╭─└ub─┘─╮     └─────┘
+ ╭─Sub───╮
  │       │
  │ ┌───┐ │
  │ │ X │ │
@@ -21,3 +19,9 @@ expression: out
  │ └───┘ │
  │       │
  ╰───────╯
+
+
+
+   ┌───┐       ┌─────┐
+   │ A │──────▸│ Sub │
+   └───┘       └─────┘

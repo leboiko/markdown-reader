@@ -1,6 +1,5 @@
 ---
 source: crates/mermaid-text/tests/snapshots.rs
-assertion_line: 1395
 expression: out
 ---
  ╭─Group─────────────╮
@@ -12,8 +11,6 @@ expression: out
  ╰───────────────────╯
           emitOutboxEvent
           (fire-and-forget)
-
-
 
    ┌───┐       ┌───┐
    │ C │──────▸│ D │

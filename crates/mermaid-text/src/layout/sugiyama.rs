@@ -1003,6 +1003,7 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     //      removing dummy-induced perpendicular offsets from lone visible
     //      nodes like the README dependency graph's `Worker`.
     spacing::align_loose_nodes(&mut positions, graph);
+    spacing::align_entered_subgraphs(&mut positions, graph);
     smooth_singleton_layers(&mut positions, graph);
 
     // Extents after every pass, for step 5's mirror arithmetic.

@@ -140,6 +140,48 @@ fn members<'a>(graph: &'a Graph, sg: &'a Subgraph) -> Vec<&'a str> {
     all
 }
 
+/// The cells a node covers along the flow, or `across` it.
+fn extent(
+    positions: &HashMap<String, (usize, usize)>,
+    graph: &Graph,
+    id: &str,
+    across: bool,
+) -> Option<(usize, usize)> {
+    let &(col, row) = positions.get(id)?;
+    let (start, size) = if graph.direction.is_horizontal() == across {
+        (row, node_box_height(graph, id))
+    } else {
+        (col, node_box_width(graph, id))
+    };
+    Some((start, start + size))
+}
+
+/// The smallest extent covering all of `ids`.
+fn hull<'a>(
+    positions: &HashMap<String, (usize, usize)>,
+    graph: &Graph,
+    ids: impl IntoIterator<Item = &'a str>,
+    across: bool,
+) -> Option<(usize, usize)> {
+    ids.into_iter()
+        .filter_map(|id| extent(positions, graph, id, across))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// Whether a node not in `inside` shares any of the flow that `span` covers.
+fn any_level_with(
+    positions: &HashMap<String, (usize, usize)>,
+    graph: &Graph,
+    span: (usize, usize),
+    mut inside: impl FnMut(&str) -> bool,
+) -> bool {
+    graph.nodes.iter().any(|n| {
+        !inside(&n.id)
+            && extent(positions, graph, &n.id, false)
+                .is_some_and(|at| at.0 < span.1 && span.0 < at.1)
+    })
+}
+
 /// Median of the centres of `ids` across the flow.
 pub(super) fn median_center<'a>(
     positions: &HashMap<String, (usize, usize)>,
@@ -197,33 +239,7 @@ pub(super) fn start_for_center(center: f64, size: usize) -> usize {
 /// them and anchor the rest, outwards from the anchors.
 pub(super) fn align_loose_nodes(positions: &mut HashMap<String, (usize, usize)>, graph: &Graph) {
     let horizontal = graph.direction.is_horizontal();
-    let flow = |p: &(usize, usize)| if horizontal { p.0 } else { p.1 };
-    let clusters: Vec<Vec<&str>> = graph
-        .subgraphs
-        .iter()
-        .map(|sg| members(graph, sg))
-        .collect();
-    if clusters.is_empty() {
-        return;
-    }
-    // A node level with a cluster it is not in could be moved onto its border.
-    let beside_a_cluster = |at: usize| {
-        clusters.iter().any(|ids| {
-            let spans = ids.iter().filter_map(|id| positions.get(*id).map(flow));
-            spans.clone().min().is_some_and(|lo| lo <= at) && spans.max() >= Some(at)
-        })
-    };
-    let mut loose: Vec<&str> = graph
-        .nodes
-        .iter()
-        .map(|n| n.id.as_str())
-        .filter(|id| {
-            positions.get(*id).is_some_and(|p| {
-                let alone = positions.values().filter(|q| flow(q) == flow(p)).count() == 1;
-                alone && !beside_a_cluster(flow(p))
-            })
-        })
-        .collect();
+    let mut loose = loose_nodes(positions, graph);
     loop {
         let moves: Vec<(&str, f64)> = loose
             .iter()
@@ -249,3 +265,108 @@ pub(super) fn align_loose_nodes(positions: &mut HashMap<String, (usize, usize)>,
         }
     }
 }
+
+/// The nodes [`align_loose_nodes`] may move: outside every subgraph, alone in
+/// their layer, and level with no subgraph, so no move lands on a border.
+/// None at all in a diagram without subgraphs.
+fn loose_nodes<'a>(positions: &HashMap<String, (usize, usize)>, graph: &'a Graph) -> Vec<&'a str> {
+    let clusters: Vec<Vec<&str>> = graph
+        .subgraphs
+        .iter()
+        .map(|sg| members(graph, sg))
+        .collect();
+    if clusters.is_empty() {
+        return Vec::new();
+    }
+    let blocks: Vec<(usize, usize)> = clusters
+        .iter()
+        .filter_map(|ids| hull(positions, graph, ids.iter().copied(), false))
+        .collect();
+    graph
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .filter(|id| {
+            let Some(at) = extent(positions, graph, id, false) else {
+                return false;
+            };
+            !blocks.iter().any(|b| at.0 < b.1 && b.0 < at.1)
+                && !any_level_with(positions, graph, at, |other| other == *id)
+        })
+        .collect()
+}
+
+/// Shift a subgraph that edges only enter under the nodes they come from.
+///
+/// Since 0.10 `ascii-dag` packs such a block against the leading edge, which
+/// drags every edge into it sideways. Only a block with no other node level
+/// with it moves, as one piece, so it cannot run into anything.
+pub(super) fn align_entered_subgraphs(
+    positions: &mut HashMap<String, (usize, usize)>,
+    graph: &Graph,
+) {
+    let horizontal = graph.direction.is_horizontal();
+    for sg in &graph.subgraphs {
+        let inside: HashSet<&str> = members(graph, sg).into_iter().collect();
+        let Some(shift) = shift_under_sources(positions, graph, &inside) else {
+            continue;
+        };
+        let first = hull(positions, graph, inside.iter().copied(), true).map_or(0, |e| e.0);
+        // Clamp the block, not each node, so it keeps its shape.
+        let shift = shift.max(-(first as isize));
+        for id in &inside {
+            if let Some((col, row)) = positions.get_mut(*id) {
+                let cross = if horizontal { row } else { col };
+                *cross = cross.saturating_add_signed(shift);
+            }
+        }
+    }
+}
+
+/// How far the block `inside` has to move across the flow for the nodes its
+/// incoming edges reach to sit under the nodes they leave. `None` if it may
+/// not move or already sits there.
+fn shift_under_sources(
+    positions: &HashMap<String, (usize, usize)>,
+    graph: &Graph,
+    inside: &HashSet<&str>,
+) -> Option<isize> {
+    let (sources, entries) = edges_into(graph, inside)?;
+    let span = hull(positions, graph, inside.iter().copied(), false)?;
+    if any_level_with(positions, graph, span, |id| inside.contains(id)) {
+        return None;
+    }
+    let horizontal = graph.direction.is_horizontal();
+    let from = median_center(positions, graph, sources, horizontal)?;
+    let (start, end) = hull(positions, graph, entries.iter().copied(), true)?;
+    // Nudging a block that is already there only moves edges around.
+    if (start as f64..end as f64).contains(&from) {
+        return None;
+    }
+    let to = median_center(positions, graph, entries, horizontal)?;
+    Some((from - to).round() as isize)
+}
+
+/// The outside ends and inside ends of the edges entering `inside`, or `None`
+/// if any edge leaves it.
+fn edges_into<'a>(
+    graph: &'a Graph,
+    inside: &HashSet<&str>,
+) -> Option<(HashSet<&'a str>, HashSet<&'a str>)> {
+    let (mut sources, mut entries) = (HashSet::new(), HashSet::new());
+    for edge in &graph.edges {
+        let (from, to) = (edge.from.as_str(), edge.to.as_str());
+        match (inside.contains(from), inside.contains(to)) {
+            (true, false) => return None,
+            (false, true) => {
+                sources.insert(from);
+                entries.insert(to);
+            }
+            _ => {}
+        }
+    }
+    Some((sources, entries))
+}
+
+#[cfg(test)]
+mod tests;

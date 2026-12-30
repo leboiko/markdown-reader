@@ -313,48 +313,25 @@ mod tests {
             "old Phase-1 Connections: summary must not appear after Path A upgrade:\n{out}"
         );
 
-        // Stronger property: the edge must produce visible routing CHARACTERS
-        // OUTSIDE the service-box rectangles. The previous assertion (any `─`)
-        // is satisfied by subgraph borders and box tops/bottoms even when no
-        // edges render — we need to count connector chars in the area BETWEEN
-        // the two services.
-        //
-        // Strategy: render the same diagram WITHOUT the edge and compare
-        // the count of vertical/horizontal box-drawing chars. A real edge
-        // adds at least one new connector glyph.
-        let no_edge_src = "architecture-beta
-    group cluster(cloud)[Cluster]
-    service svc_a(server)[Alpha] in cluster
-    service svc_b(database)[Beta] in cluster";
-        let no_edge_out = render(&parsed(no_edge_src), None);
-        let connector_count = |s: &str| -> usize {
-            s.chars()
-                .filter(|c| {
-                    matches!(
-                        *c,
-                        '─' | '│'
-                            | '┌'
-                            | '┐'
-                            | '└'
-                            | '┘'
-                            | '├'
-                            | '┤'
-                            | '┬'
-                            | '┴'
-                            | '┼'
-                            | '▸'
-                            | '▴'
-                            | '▾'
-                            | '◂'
-                    )
-                })
-                .count()
+        // Stronger property: a connector must cross the gap BETWEEN the two
+        // service boxes. Any `─` or `│` elsewhere is satisfied by the group
+        // border and the boxes themselves even when no edge renders.
+        let lines: Vec<&str> = out.lines().collect();
+        let row_of = |label: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(label))
+                .unwrap_or_else(|| panic!("no {label} row in:\n{out}"))
         };
-        let with_edge = connector_count(&out);
-        let without_edge = connector_count(&no_edge_out);
+        // A box is three rows, so the label row +2 is the first row clear of it.
+        let gap = &lines[row_of("Alpha") + 2..row_of("Beta") - 1];
+        assert!(!gap.is_empty(), "Alpha must sit above Beta:\n{out}");
         assert!(
-            with_edge > without_edge,
-            "edge added 0 visible routing connectors (with_edge={with_edge}, without_edge={without_edge}). Edge wasn't actually drawn — translator likely lost the edge or router skipped it.\nWITH edge:\n{out}\nWITHOUT edge:\n{no_edge_out}"
+            gap.iter().all(|line| {
+                let inside = line.trim().trim_matches('│');
+                inside.contains('│')
+            }),
+            "the edge must run through every row between the two boxes:\n{out}"
         );
     }
 
