@@ -53,7 +53,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ascii_dag::{Graph as AGraph, LayoutConfig as ALayoutConfig};
+use ascii_dag::{CustomNode, Graph as AGraph, LayoutConfig as ALayoutConfig};
 use unicode_width::UnicodeWidthStr;
 
 use crate::layout::layered::{LayoutConfig, LayoutResult, node_box_height, node_box_width};
@@ -705,7 +705,18 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
         } else {
             (our_w, our_h)
         };
-        adag.add_node_with_size(aid, &node.id, adag_w, adag_h);
+        // Only the reserved area matters: mermaid-text draws its own boxes,
+        // so the node has no painter and no payload.
+        adag.add_node(
+            aid,
+            CustomNode {
+                label: &node.id,
+                width: adag_w,
+                height: adag_h,
+                painter: None,
+                payload: "",
+            },
+        );
     }
 
     // Register subgraph clusters before edges — ascii-dag's layer-assignment
@@ -774,7 +785,7 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     for n in ir.nodes() {
         // Skip dummy nodes — they don't correspond to real graph
         // nodes and we don't render them.
-        if matches!(n.kind, ascii_dag::NodeKind::Dummy) {
+        if matches!(n.kind, ascii_dag::ir::NodeKind::Dummy) {
             continue;
         }
         let Some(real_id) = usize_to_id.get(&n.id) else {
