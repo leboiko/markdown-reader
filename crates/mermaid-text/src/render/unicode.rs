@@ -164,6 +164,59 @@ fn exit_point(pos: GridPos, geom: NodeGeom, dir: Direction) -> Attach {
     }
 }
 
+/// Centre rounding can leave a single vertical edge one column off.
+/// Keep the arrow on the destination centre and move only an unshared exit.
+fn align_vertical_ports(
+    graph: &Graph,
+    grid: &Grid,
+    dirs: &[Direction],
+    ports: &mut [Option<(Attach, Attach)>],
+) {
+    let mut outgoing = HashMap::new();
+    let mut incoming = HashMap::new();
+    for edge in &graph.edges {
+        *outgoing.entry(&edge.from).or_insert(0) += 1;
+        *incoming.entry(&edge.to).or_insert(0) += 1;
+    }
+    for ((edge, pair), &dir) in graph.edges.iter().zip(ports).zip(dirs) {
+        let Some((src, dst)) = pair else { continue };
+        let forward = match dir {
+            Direction::TopToBottom => src.row < dst.row,
+            Direction::BottomToTop => src.row > dst.row,
+            _ => false,
+        };
+        if !forward
+            || src.col.abs_diff(dst.col) != 1
+            || outgoing[&edge.from] != 1
+            || incoming[&edge.to] != 1
+            || edge.label.is_some()
+            || edge.from == edge.to
+        {
+            continue;
+        }
+        // A non-empty rectangle has at least three interior columns.
+        if !graph
+            .node(&edge.from)
+            .is_some_and(|n| n.shape == NodeShape::Rectangle && n.label_width() > 0)
+            || !graph
+                .node(&edge.to)
+                .is_some_and(|n| n.shape == NodeShape::Rectangle)
+        {
+            continue;
+        }
+        // The tip is intentionally inside the target border. Check only the
+        // intervening cells; leave obstructed routes to the usual router.
+        let mut corridor = if src.row < dst.row {
+            src.row..dst.row
+        } else {
+            dst.row + 1..src.row + 1
+        };
+        if corridor.all(|row| grid.can_draw_path_cell(dst.col, row)) {
+            src.col = dst.col;
+        }
+    }
+}
+
 /// Compute the entry (destination) attachment point for a given edge direction.
 ///
 /// **TD/BT (vertical flow):** the attach point lands *on* the box's
@@ -889,7 +942,7 @@ pub(crate) fn render_emphasis(
     // Compute spread-adjusted attach points for all edges before drawing.
     // Both exit and entry points are spread so that multiple edges sharing
     // the same border cell each get their own distinct row/column.
-    let attach_points = compute_spread_attaches(
+    let mut attach_points = compute_spread_attaches(
         graph,
         positions,
         &geoms,
@@ -897,6 +950,10 @@ pub(crate) fn render_emphasis(
         &externally_attached_markers,
         &edge_effective_dirs,
     );
+
+    if !graph.direction.is_horizontal() && sg_bounds.is_empty() {
+        align_vertical_ports(graph, &grid, &edge_effective_dirs, &mut attach_points);
+    }
 
     // Pass 1: Route all edges using A* obstacle-aware routing.
     //
@@ -3343,6 +3400,33 @@ mod tests {
         layout::layered::{LayoutConfig, layout},
         parser,
     };
+
+    #[test]
+    fn vertical_ports_keep_the_tip_and_respect_obstacles() {
+        let graph = parser::parse("graph TD; A --> B").unwrap();
+        let mut grid = Grid::new(12, 12);
+        let src = Attach { col: 5, row: 3 };
+        let dst = Attach { col: 4, row: 7 };
+        let original = [Some((src, dst))];
+        let mut ports = original;
+        grid.mark_node_box(2, 7, 5, 3);
+        align_vertical_ports(&graph, &grid, &[graph.direction], &mut ports);
+        assert_eq!(ports, [Some((Attach { col: 4, ..src }, dst))]);
+        grid.mark_node_box(1, 4, 5, 3);
+        let mut blocked = original;
+        align_vertical_ports(&graph, &grid, &[graph.direction], &mut blocked);
+        assert_eq!(blocked, original);
+    }
+
+    #[test]
+    fn vertical_ports_preserve_fanout_and_fanin() {
+        let graph = parser::parse("graph TD; A --> B; A --> C; D --> C").unwrap();
+        let grid = Grid::new(20, 20);
+        let original = [Some((Attach { col: 5, row: 3 }, Attach { col: 4, row: 7 })); 3];
+        let mut ports = original;
+        align_vertical_ports(&graph, &grid, &[graph.direction; 3], &mut ports);
+        assert_eq!(ports, original);
+    }
 
     fn render_diagram(src: &str) -> String {
         let graph = parser::parse(src).unwrap();

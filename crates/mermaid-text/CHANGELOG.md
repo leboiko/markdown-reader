@@ -13,6 +13,11 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   Markdown-string emphasis. Plain output omits markup; colored output preserves
   bold and italic alongside foreground/background colors (#69).
 
+### Fixed
+
+- Avoid a one-column bend on unlabelled vertical edges between rectangles
+  when the exit and entry are unshared and the straight path is clear.
+
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 
 ### Fixed
