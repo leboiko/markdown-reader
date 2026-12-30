@@ -551,6 +551,8 @@ automatically. Edges are routed via A* pathfinding that treats node bounding
 boxes as hard obstacles and already-drawn edges as soft obstacles. After
 routing, styled (thick/dotted) edges overwrite the solid glyphs; endpoint
 markers (circle, cross, bidirectional arrows) are placed last.
+When a route crosses a protected arrowhead, the grid keeps the arrow visible
+and records the junction underneath. Subgraph borders still show crossings.
 
 ---
 
