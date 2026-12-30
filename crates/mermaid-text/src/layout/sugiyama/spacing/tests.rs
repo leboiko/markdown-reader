@@ -519,3 +519,31 @@ fn mirrored_layouts_keep_boxes_of_different_sizes_apart() {
         assert!(start("B") < start("A"), "{direction} must put B before A");
     }
 }
+
+/// A long title makes a subgraph wider than its members, so in a sideways
+/// diagram its border reaches past them along the flow. B is level with no
+/// member, yet lining it up with A would put it under that border.
+#[test]
+fn a_loose_node_stays_out_from_under_a_long_title() {
+    let source = "graph LR\nsubgraph S[a long long long title]\nA\nend\nA-->B";
+    let graph = parse(source).expect("source parses");
+    let mut positions = at(&[("A", 2, 2), ("B", 12, 10)]);
+    align_loose_nodes(&mut positions, &graph);
+    assert_eq!(positions["B"], (12, 10));
+    // With a short title the border ends before B, which then lines up.
+    let graph = parse("graph LR\nsubgraph S\nA\nend\nA-->B").expect("source parses");
+    align_loose_nodes(&mut positions, &graph);
+    assert_eq!(positions["B"], (12, 2));
+}
+
+/// Moving the Backend block under its sources must not leave REST API, alone
+/// in its layer, off the line to Postgres below it.
+#[test]
+fn a_block_that_moved_is_smoothed_again() {
+    let (graph, out) = laid_out(
+        "graph TD\nsubgraph F\nUI[Browser UI]\nSW[Service Worker]\nend\n\
+         subgraph B\nAPI[REST API]\nDB[(Postgres)]\nend\nUI-->API\nSW-->API\nAPI-->DB",
+    );
+    let middle = |id: &str| median_center(&out, &graph, [id]).expect("placed");
+    assert_eq!(middle("API"), middle("DB"));
+}
