@@ -2,6 +2,7 @@ use super::*;
 use crate::layout::layered::LayoutConfig;
 use crate::layout::sugiyama::sugiyama_layout;
 use crate::parser::flowchart::parse;
+use crate::types::Direction;
 
 type Positions = HashMap<String, (usize, usize)>;
 
@@ -16,6 +17,12 @@ fn laid_out(source: &str) -> (Graph, Positions) {
     let graph = parse(source).expect("source parses");
     let positions = sugiyama_layout(&graph, &LayoutConfig::default()).positions;
     (graph, positions)
+}
+
+/// The nodes drawn over a subgraph they are not in, with [`align`] or without.
+fn on_foreign_subgraphs(graph: &Graph, align: bool) -> HashSet<&str> {
+    let positions = crate::layout::sugiyama::layout(graph, &LayoutConfig::default(), align);
+    Blocks::of(&positions.positions, graph).covered(&positions.positions, graph)
 }
 
 /// Where each level starts, for 5x3 nodes given as `(id, level, cross)`.
@@ -261,12 +268,23 @@ fn below(state: &mut u64, bound: u64) -> u64 {
     (*state >> 33) % bound
 }
 
-/// A flowchart with one or two subgraphs, some of them nested.
-fn random_clustered(state: &mut u64) -> String {
+/// A flowchart with one or two subgraphs, some of them nested, and nodes of
+/// different widths. With `own_direction`, a quarter of them give the first
+/// subgraph a direction of its own.
+fn random_clustered(state: &mut u64, own_direction: bool) -> String {
     let direction = ["TD", "LR", "RL", "BT"][below(state, 4) as usize];
     let nodes = 4 + below(state, 5);
     let split = 1 + below(state, nodes - 2);
-    let mut source = format!("graph {direction}\nsubgraph S\n");
+    let mut source = format!("graph {direction}\n");
+    for node in 0..nodes {
+        let label = "wide ".repeat(below(state, 4) as usize);
+        source.push_str(&format!("N{node}[{label}N{node}]\n"));
+    }
+    source.push_str("subgraph S\n");
+    if own_direction && below(state, 4) == 0 {
+        let inner = ["TB", "LR", "RL", "BT"][below(state, 4) as usize];
+        source.push_str(&format!("direction {inner}\n"));
+    }
     for member in 0..split {
         source.push_str(&format!("N{member}\n"));
     }
@@ -290,12 +308,14 @@ fn random_clustered(state: &mut u64) -> String {
 }
 
 /// `ascii-dag` 0.9.1 put one node on top of another in a few percent of such
-/// graphs.
+/// graphs. Subgraphs with a direction of their own are left out: the pass
+/// that turns them can still push a member onto a node beside the block, as
+/// it did on 0.9.1 (`docs/issues/layout-determinism.md`).
 #[test]
 fn no_node_lands_on_another() {
     let mut state = 0x0DA6_u64;
     for _ in 0..600 {
-        let source = random_clustered(&mut state);
+        let source = random_clustered(&mut state, false);
         let (graph, positions) = laid_out(&source);
         let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
         for (i, a) in ids.iter().enumerate() {
@@ -325,7 +345,7 @@ fn a_block_entered_from_above_is_laid_out_under_its_sources() {
         "graph TD\nsubgraph F\nUI[Browser UI]\nSW[Service Worker]\nend\n\
          subgraph B\nAPI[REST API]-->DB\nend\nUI-->API\nSW-->API",
     );
-    let sources = median_center(&out, &graph, ["UI", "SW"], false).expect("placed");
+    let sources = median_center(&out, &graph, ["UI", "SW"]).expect("placed");
     let api = extent(&out, &graph, "API", true).expect("placed");
     assert!(
         (api.0 as f64..api.1 as f64).contains(&sources),
@@ -339,12 +359,19 @@ fn a_block_entered_from_above_is_laid_out_under_its_sources() {
 fn the_alignment_passes_settle_without_drifting() {
     let mut state = 0x5E77_u64;
     for _ in 0..600 {
-        let source = random_clustered(&mut state);
+        let source = random_clustered(&mut state, false);
         let (graph, mut positions) = laid_out(&source);
         let pass = |positions: &mut Positions| {
             align_loose_nodes(positions, &graph);
             align_entered_subgraphs(positions, &graph);
         };
+        // BT and RL come back mirrored; the passes work before that.
+        if !matches!(
+            graph.direction,
+            Direction::TopToBottom | Direction::LeftToRight
+        ) {
+            continue;
+        }
         let across = usize::from(graph.direction.is_horizontal());
         let lowest = |p: &Positions| p.values().map(|&(c, r)| [c, r][across]).min();
         pass(&mut positions);
@@ -355,5 +382,140 @@ fn the_alignment_passes_settle_without_drifting() {
             pass(&mut positions);
         }
         assert_eq!(lowest(&positions), lowest(&once), "drift in:\n{source}");
+    }
+}
+
+/// 40 borders opening on one level. Counting them once took a second for 16
+/// and a minute for 22, so this test hangs if that comes back.
+#[test]
+fn deeply_nested_subgraphs_are_counted_once() {
+    let depth = 40;
+    let mut source = String::from("graph TD\n");
+    for level in 0..depth {
+        source.push_str(&format!("subgraph S{level}\n"));
+    }
+    source.push_str("A-->B\n");
+    source.push_str(&"end\n".repeat(depth));
+    source.push_str("B-->C");
+    let nodes = [("A", 0, 0), ("B", 1, 0), ("C", 2, 0)];
+    let out = offsets(&source, &nodes, &[0, 0, 0]);
+    let (open, close) = (BORDER_BEFORE * depth, BORDER_AFTER * depth);
+    assert_eq!(out, [open, open + 5, open + 10 + close]);
+    let (_, positions) = laid_out(&source);
+    assert_eq!(positions.len(), 3);
+}
+
+/// A's row is taken from its leftmost to its rightmost target, so D, turning
+/// under the second, needs a row of its own. Counting only A's first edge
+/// let D share the row, a level one row shorter than `ascii-dag` 0.9 made it.
+#[test]
+fn a_source_holds_its_row_as_far_as_all_its_targets() {
+    let nodes = [
+        ("A", 0, 20),
+        ("B", 1, 10),
+        ("C", 1, 40),
+        ("D", 0, 30),
+        ("E", 1, 35),
+    ];
+    let out = offsets("graph TD\nA-->B\nA-->C\nD-->E", &nodes, &[0, 0]);
+    assert_eq!(out, [0, 6]);
+    // Without A's second edge the two turns run clear of each other.
+    let out = offsets("graph TD\nA-->B\nD-->E", &nodes, &[0, 0]);
+    assert_eq!(out, [0, 5]);
+}
+
+/// Inputs where smoothing a single-node layer used to carry a node onto a
+/// subgraph's border.
+const ONTO_A_BORDER: [&str; 2] = [
+    "graph TD\nsubgraph S\nn00\nn01\nend\nn02-->n01\nn03-->n01\nn01-->n02",
+    "graph TD\nsubgraph C\nn00-->n01\nend\ns-->n03\nn03-->n01\nn02-->n01",
+];
+
+#[test]
+fn smoothing_does_not_carry_a_node_onto_a_subgraph() {
+    for source in ONTO_A_BORDER {
+        let graph = parse(source).expect("source parses");
+        let hit = on_foreign_subgraphs(&graph, true);
+        assert!(
+            hit.is_empty(),
+            "{hit:?} drawn over a subgraph in:\n{source}"
+        );
+    }
+}
+
+/// Whatever the library's placement, [`align`] must not add a node to those
+/// drawn over a subgraph they are not in. TD and LR only: mirroring for BT
+/// and RL happens after, on the whole diagram.
+#[test]
+fn aligning_puts_no_node_on_a_subgraph_it_is_not_in() {
+    let mut state = 0xB10C_u64;
+    let mut checked = 0;
+    while checked < 400 {
+        let source = random_clustered(&mut state, true);
+        let graph = parse(&source).expect("source parses");
+        if !matches!(
+            graph.direction,
+            Direction::TopToBottom | Direction::LeftToRight
+        ) {
+            continue;
+        }
+        checked += 1;
+        let (before, after) = (
+            on_foreign_subgraphs(&graph, false),
+            on_foreign_subgraphs(&graph, true),
+        );
+        let added: Vec<_> = after.difference(&before).collect();
+        assert!(
+            added.is_empty(),
+            "{added:?} moved onto a subgraph in:\n{source}"
+        );
+    }
+}
+
+/// C is alone in its layer, so smoothing moves it under B and X. L2 must
+/// follow C to where smoothing left it, not to where it was before.
+#[test]
+fn an_entered_block_follows_a_source_that_smoothing_moved() {
+    let (graph, out) = laid_out(
+        "graph TD\nsubgraph L1\nC\nend\nsubgraph L2\nE\nend\n\
+         subgraph U\nA\nB\nX\nend\nB-->C\nX-->C\nC-->E",
+    );
+    let source = median_center(&out, &graph, ["C"]).expect("placed");
+    let entry = extent(&out, &graph, "E", true).expect("placed");
+    assert!(
+        (entry.0 as f64..entry.1 as f64).contains(&source),
+        "E spans {entry:?}, C's middle is {source}"
+    );
+}
+
+/// Two blocks that edges only enter do not feed each other, so the order
+/// they are declared in must not matter.
+#[test]
+fn entered_blocks_land_the_same_in_either_declaration_order() {
+    let blocks = ["subgraph P\nE\nend\n", "subgraph Q\nF-->G\nend\n"];
+    let rest = "subgraph U\nA\nB\nX\nend\nB-->C\nX-->C\nC-->E\nE-->F\nA-->G";
+    let layout = |first: usize| {
+        let source = format!("graph TD\n{}{}{rest}", blocks[first], blocks[1 - first]);
+        laid_out(&source).1
+    };
+    assert_eq!(layout(0), layout(1));
+}
+
+/// A wide box next to a narrow one, right to left and bottom to top. The
+/// mirror used to flip top-left corners only, which put A inside B.
+#[test]
+fn mirrored_layouts_keep_boxes_of_different_sizes_apart() {
+    for direction in ["RL", "BT"] {
+        let source = format!("graph {direction}\nA-->B[a very long label<br/>on two lines]");
+        let (graph, out) = laid_out(&source);
+        let apart = [false, true].iter().any(|&across| {
+            let a = extent(&out, &graph, "A", across).expect("placed");
+            let b = extent(&out, &graph, "B", across).expect("placed");
+            a.1 <= b.0 || b.1 <= a.0
+        });
+        assert!(apart, "A and B overlap in {direction}: {out:?}");
+        let flow = usize::from(!graph.direction.is_horizontal());
+        let start = |id: &str| [out[id].0, out[id].1][flow];
+        assert!(start("B") < start("A"), "{direction} must put B before A");
     }
 }

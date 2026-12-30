@@ -494,24 +494,6 @@ fn apply_parallel_edge_widening(
     }
 }
 
-/// Compute positions + edge waypoints for `graph` using `ascii-dag`.
-///
-/// Returns the same [`LayoutResult`] shape as
-/// [`crate::layout::layered::layout`], so callers can swap in
-/// either backend behind the same interface.
-///
-/// The grid is mapped from ascii-dag's IR by:
-///   1. Building an `ascii_dag::Graph` with our shape-aware
-///      `node_box_width` / `node_box_height` per node.
-///   2. Calling `compute_layout()` to get the IR.
-///   3. For LR/RL, transposing each node's `(x, y)` to `(y, x)`.
-///   4. Applying per-layer gap expansion (`layer_gap − 3` extra cells per
-///      level) and parallel-edge widening.
-///   5. Applying per-subgraph direction overrides (DFS post-order).
-///   6. For RL/BT, mirroring the transposed axis.
-///
-/// ascii-dag runs on a fixed spacing baseline; the `LayoutConfig` gaps
-/// are applied by the post-passes, not passed to the library.
 /// Recursive helper for Bug 1 layer-width post-pass: walk the subgraph
 /// tree and accumulate `parallel_label_extra` per ascii-dag layer.
 ///
@@ -597,9 +579,7 @@ fn smooth_singleton_layers(positions: &mut HashMap<String, (usize, usize)>, grap
             continue;
         }
         let id = ids[0];
-        let Some(target_center) =
-            median_neighbor_center(&original_positions, graph, id, flow_is_horizontal)
-        else {
+        let Some(target_center) = median_neighbor_center(&original_positions, graph, id) else {
             continue;
         };
 
@@ -612,14 +592,10 @@ fn smooth_singleton_layers(positions: &mut HashMap<String, (usize, usize)>, grap
         updates.push((id, new_start));
     }
 
+    // One at a time: a move that would leave a node on a subgraph it is not
+    // in is dropped, and each move can change where the subgraphs are.
     for (id, new_start) in updates {
-        if let Some((col, row)) = positions.get_mut(id) {
-            if flow_is_horizontal {
-                *row = new_start;
-            } else {
-                *col = new_start;
-            }
-        }
+        spacing::move_across(positions, graph, &[(id, new_start)]);
     }
 }
 
@@ -627,7 +603,6 @@ fn median_neighbor_center(
     positions: &HashMap<String, (usize, usize)>,
     graph: &Graph,
     id: &str,
-    flow_is_horizontal: bool,
 ) -> Option<f64> {
     let has_incoming = graph.edges.iter().any(|e| e.to == id && e.from != id);
     let has_outgoing = graph.edges.iter().any(|e| e.from == id && e.to != id);
@@ -635,17 +610,41 @@ fn median_neighbor_center(
         return None;
     }
     let ids = spacing::neighbors(graph, id);
-    spacing::median_center(positions, graph, ids, flow_is_horizontal)
+    spacing::median_center(positions, graph, ids)
 }
 
-/// Extra gap ascii-dag adds between levels. Only its levels are used (see
-/// `spacing::level_offsets`), so it has nothing to add.
-const ASCII_DAG_LEVEL_SPACING: usize = 0;
 /// Gap ascii-dag leaves between neighbouring nodes of one level; 3 is what
 /// it hardcoded before 0.10.
 const ASCII_DAG_NODE_SPACING: usize = 3;
 
-pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
+/// Compute positions + edge waypoints for `graph` using `ascii-dag`.
+///
+/// Returns the same [`LayoutResult`] shape as
+/// [`crate::layout::layered::layout`], so callers can swap in
+/// either backend behind the same interface.
+///
+/// The grid is mapped from ascii-dag's IR by:
+///   1. Building an `ascii_dag::Graph` with our shape-aware
+///      `node_box_width` / `node_box_height` per node.
+///   2. Calling `compute_layout()` to get the IR.
+///   3. Taking each node's level and cross-axis position from the IR and
+///      its flow-axis position from `spacing::level_offsets`, transposed
+///      for LR/RL.
+///   4. Applying per-layer gap expansion (`layer_gap − 3` extra cells per
+///      level) and parallel-edge widening.
+///   5. Applying per-subgraph direction overrides (DFS post-order).
+///   6. Aligning nodes across the flow (`spacing::align`).
+///   7. For RL/BT, mirroring the transposed axis.
+///
+/// The `LayoutConfig` gaps are applied by the post-passes, not passed to
+/// the library.
+pub fn sugiyama_layout(graph: &Graph, config: &LayoutConfig) -> LayoutResult {
+    layout(graph, config, true)
+}
+
+/// [`sugiyama_layout`], with step 6 optional so tests can compare a layout
+/// with and without it.
+fn layout(graph: &Graph, _config: &LayoutConfig, align: bool) -> LayoutResult {
     if graph.nodes.is_empty() {
         return LayoutResult::default();
     }
@@ -735,13 +734,10 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     //    interactive use and produces near-optimal crossings on
     //    the diagrams we care about.
     //
-    //    Spacing stays at the values ascii-dag hardcoded before 0.10 (no
-    //    extra gap between levels, 3 cells between nodes in a level): our
-    //    own gaps are applied on top of that baseline in step 4.5, and the
-    //    post-passes are tuned to it. Since 0.10 the config fields are
-    //    honoured, so passing our gaps here as well would apply them twice.
+    //    Node spacing stays at the 3 cells ascii-dag hardcoded before 0.10,
+    //    which the post-passes are tuned to. Its level spacing is left
+    //    alone: the flow-axis coordinate it produces is not used (step 4).
     let mut cfg = ALayoutConfig::standard();
-    cfg.level_spacing = ASCII_DAG_LEVEL_SPACING;
     cfg.node_spacing = ASCII_DAG_NODE_SPACING;
     // Dummy nodes carry the `level` field used in step 4.5 to compute
     // per-layer spacing offsets. Real nodes' `level` values are sufficient
@@ -895,9 +891,11 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
         }
     }
 
-    // 4.5. Apply per-layer offset along the flow axis to expand
-    //      the 3-cell inter-layer baseline to our
-    //      `_config.layer_gap`. For LR/RL the flow axis is `col`;
+    // 4.5. Widen every level along the flow axis by `layer_gap - 3`
+    //      cells, on top of what `spacing::level_offsets` leaves (2 cells,
+    //      4 in a diagram with labels, plus routing and border rows). The
+    //      3 is what the gaps were tuned against, not a gap that exists
+    //      anywhere. For LR/RL the flow axis is `col`;
     //      for TB/BT it's `row`. Without this, edge-routing chrome
     //      from our renderer collides with the tight gaps and we
     //      see junction-glyph mush around node corners.
@@ -998,30 +996,31 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
         }
     }
 
-    // 4.9. Smooth singleton visual layers after all flow-axis spacing passes.
-    //      This preserves the layer ordering chosen by ascii-dag while
-    //      removing dummy-induced perpendicular offsets from lone visible
-    //      nodes like the README dependency graph's `Worker`.
-    spacing::align_loose_nodes(&mut positions, graph);
-    spacing::align_entered_subgraphs(&mut positions, graph);
-    smooth_singleton_layers(&mut positions, graph);
-
-    // Extents after every pass, for step 5's mirror arithmetic.
-    let (mut max_x, mut max_y) = (0usize, 0usize);
-    for (col, row) in positions.values() {
-        max_x = max_x.max(*col);
-        max_y = max_y.max(*row);
+    // 4.9. Align across the flow, after all flow-axis spacing passes:
+    //      straighten chains around subgraphs, smooth singleton visual
+    //      layers (removing dummy-induced perpendicular offsets from lone
+    //      visible nodes like the README dependency graph's `Worker`), and
+    //      put entered subgraphs under their sources. None of it changes
+    //      the layer ordering chosen by ascii-dag.
+    if align {
+        spacing::align(&mut positions, graph);
     }
 
-    // 5. Mirror the per-axis range for RL / BT.
+    // 5. Mirror the flow axis for RL / BT. Each box is mirrored as a whole
+    //    (its far edge becomes its near edge): mirroring top-left corners
+    //    alone lets a wide box land on a narrow one beside it.
     if matches!(graph.direction, Direction::RightToLeft) {
-        for (col, _) in positions.values_mut() {
-            *col = max_x - *col;
+        let far = |(id, at): (&String, &(usize, usize))| at.0 + node_box_width(graph, id);
+        let width = positions.iter().map(far).max().unwrap_or(0);
+        for (id, (col, _)) in &mut positions {
+            *col = width - (*col + node_box_width(graph, id));
         }
     }
     if matches!(graph.direction, Direction::BottomToTop) {
-        for (_, row) in positions.values_mut() {
-            *row = max_y - *row;
+        let far = |(id, at): (&String, &(usize, usize))| at.1 + node_box_height(graph, id);
+        let height = positions.iter().map(far).max().unwrap_or(0);
+        for (id, (_, row)) in &mut positions {
+            *row = height - (*row + node_box_height(graph, id));
         }
     }
 

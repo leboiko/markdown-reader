@@ -763,13 +763,23 @@ impl Graph {
     /// assert!(nodes.contains(&"B".to_string()));
     /// ```
     pub fn all_nodes_in_subgraph(&self, sg: &Subgraph) -> Vec<String> {
-        let mut result = sg.node_ids.clone();
-        for child_id in &sg.subgraph_ids {
-            if let Some(child) = self.find_subgraph(child_id) {
-                result.extend(self.all_nodes_in_subgraph(child));
-            }
+        self.subgraph_node_ids(sg)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// [`Self::all_nodes_in_subgraph`] without copying the ids.
+    pub(crate) fn subgraph_node_ids<'a>(&'a self, sg: &'a Subgraph) -> Vec<&'a str> {
+        let mut ids: Vec<&str> = sg.node_ids.iter().map(String::as_str).collect();
+        for child in sg
+            .subgraph_ids
+            .iter()
+            .filter_map(|id| self.find_subgraph(id))
+        {
+            ids.extend(self.subgraph_node_ids(child));
         }
-        result
+        ids
     }
 
     /// Group edge indices by their unordered endpoint pair, returning
