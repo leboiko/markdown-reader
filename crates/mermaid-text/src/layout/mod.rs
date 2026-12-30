@@ -6,6 +6,7 @@ pub(crate) mod nudge;
 pub(crate) mod router;
 pub mod subgraph;
 pub mod sugiyama;
+pub(crate) mod terminal_group;
 
 pub use grid::Grid;
 pub use layered::{LayoutBackend, LayoutConfig, layout};

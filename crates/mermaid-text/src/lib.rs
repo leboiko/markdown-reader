@@ -1075,7 +1075,15 @@ fn render_with_config_emphasis(
         }
     }
 
-    let sg_bounds = layout::subgraph::compute_subgraph_bounds(graph, &positions);
+    let mut sg_bounds = layout::subgraph::compute_subgraph_bounds(graph, &positions);
+    if config.backend == LayoutBackend::Sugiyama
+        && let [bounds] = sg_bounds.as_mut_slice()
+        && let Some((packed, border)) =
+            layout::terminal_group::separate(graph, config, &positions, bounds)
+    {
+        positions = packed;
+        *bounds = border;
+    }
     render::unicode::render_emphasis(graph, &positions, &sg_bounds, with_color, labels)
 }
 

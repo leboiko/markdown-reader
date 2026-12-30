@@ -129,6 +129,7 @@ mermaid-text --width 80 my_diagram.mmd
 | Edge labels `\|label\|` and `-- label -->` | yes |
 | Subgraphs (`subgraph … end`) | yes |
 | Nested subgraphs | yes |
+| Overlapping subgraph recovery | partial (Sugiyama TD, one flat detached group or a single unlabelled entry from the last external layer) |
 | Per-subgraph `direction` override | partial |
 | `style <id> fill:#…,stroke:#…,color:#…` (color output) | yes (opt-in) |
 | `linkStyle <i> stroke:#…[,color:#…]` (color output) | yes (opt-in) |
