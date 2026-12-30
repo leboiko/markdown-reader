@@ -997,7 +997,7 @@ pub(crate) fn render_emphasis(
 
     let mut back_edge_border_joins: Vec<(usize, usize, bool, bool, Direction)> = Vec::new();
     // First-path-cell joins (source end only — destination end is the arrow tip).
-    let mut back_edge_path_joins: Vec<(usize, usize, Direction)> = Vec::new();
+    let mut back_edge_path_joins = Vec::new();
     let mut exact_back_edge_source_joins = Vec::new();
     for (edge_idx, edge) in graph.edges.iter().enumerate() {
         if !edge_is_back_flags[edge_idx] {
@@ -1051,7 +1051,7 @@ pub(crate) fn render_emphasis(
                     .is_some_and(|n| has_rounded_bottom_border(n.shape));
             back_edge_border_joins.push((sb.0, sb.1, false, skip_src_border, dir));
             back_edge_border_joins.push((db.0, db.1, true, false, dir));
-            back_edge_path_joins.push((sp.0, sp.1, dir));
+            back_edge_path_joins.push((edge_idx, sp, dir));
         }
     }
 
@@ -1305,25 +1305,9 @@ pub(crate) fn render_emphasis(
     // (`▴`/`◂`) written by `draw_routed_path` and protected — stamping
     // over those would erase the arrowhead.
     //
-    // Glyph table:
-    // - LR/RL: source border `─` becomes `┬` (T pointing down at the
-    //   bottom-centre cell of the box's bottom border); first path cell
-    //   below becomes `┴` (T pointing up). Vertical adjacency — reads
-    //   cleanly because the chars sit on separate rows.
-    // - TD/BT: source border `│` becomes `├` (right-tee at the right-
-    //   centre cell of the box's right border); first path cell to the
-    //   right becomes a corner — `┘` for TD (path turns up to reach
-    //   target above) or `┐` for BT (path turns down to reach target
-    //   below). Using a corner here fixes the old bug where `├┤` glued
-    //   together and read as garbage — the corner connects the `├`
-    //   stub to the vertical perimeter column above/below.
-    // LR back-edges always route left from the source's exit cell
-    // (destination is to the left), so the first path cell has only an
-    // upward AND leftward connection — use `┘` (bottom-right corner)
-    // rather than `┴` (T-junction with phantom rightward extension).
-    // Symmetric for RL: route goes right → `└`. The `┴` glyph is still
-    // produced when the cell has an existing `├` from a B9 exit-collision
-    // (handled below).
+    // LR/RL back edges exit through the bottom border (`┬`); TD/BT
+    // through the right border (`├`). The first path cell only needs a
+    // corner if the route turns there, not if it continues straight out.
     let path_junction_lr_corner_left = '\u{2518}'; // ┘
     let path_junction_lr_corner_right = '\u{2514}'; // └
     for (col, row, is_dest, skip_border_stamp, dir) in &back_edge_border_joins {
@@ -1341,7 +1325,7 @@ pub(crate) fn render_emphasis(
         };
         grid.set(*col, *row, border_junction);
     }
-    for (col, row, dir) in &back_edge_path_joins {
+    for (edge_idx, (col, row), dir) in &back_edge_path_joins {
         // Only upgrade the path cell if it's a plain horizontal/vertical line
         // from the router, or a junction glyph formed by the exact collision
         // pattern (B9) where the exit cell is simultaneously a transit cell for
@@ -1355,8 +1339,20 @@ pub(crate) fn render_emphasis(
         if current != '─' && current != '│' && !is_exit_collision {
             continue;
         }
-        // For B9 exit-collision (cell already had `├` = up+down+right), the
-        // historic `┴` overlay produced `┼` — preserve that case.
+        // The exit may also be a transit cell for a different route.
+        // Check this edge's actual first step and preserve B9 junctions.
+        let outward = if dir.is_horizontal() {
+            (*col, *row + 1)
+        } else {
+            (*col + 1, *row)
+        };
+        if !is_exit_collision
+            && paths[*edge_idx]
+                .as_deref()
+                .is_some_and(|path| path.starts_with(&[(*col, *row), outward]))
+        {
+            continue;
+        }
         let glyph = if is_exit_collision {
             '\u{2534}' // ┴
         } else {
@@ -3825,6 +3821,24 @@ if_state --> False: !condition";
             !out.contains("choice_1"),
             "partial synthetic id 'choice_1' leaked into rendered output:\n{out}"
         );
+    }
+
+    #[test]
+    fn back_edge_exit_follows_the_first_segment() {
+        // In the three-node cycle the route descends before turning. In
+        // the two-node cycle it turns immediately below the source box.
+        for (direction, turn) in [("LR", '┘'), ("RL", '└')] {
+            for (cycle, expected) in [("A --> B --> C --> A", '│'), ("A --> B --> A", turn)] {
+                let src = format!("graph {direction}\n{cycle}");
+                let out = crate::render(&src).unwrap();
+                let mut rows = out.lines();
+                let col = rows
+                    .find_map(|line| line.chars().position(|c| c == '┬'))
+                    .expect("missing source border join");
+                let exit = rows.next().and_then(|line| line.chars().nth(col));
+                assert_eq!(exit, Some(expected), "{src}\n{out}");
+            }
+        }
     }
 
     /// Regression test for B9: back-edge source exit cell must not contain `├`
