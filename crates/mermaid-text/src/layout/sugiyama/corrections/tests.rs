@@ -547,3 +547,62 @@ fn a_block_that_moved_is_smoothed_again() {
     let middle = |id: &str| median_center(&out, &graph, [id]).expect("placed");
     assert_eq!(middle("API"), middle("DB"));
 }
+
+/// A state diagram with one or two composite states and random transitions.
+fn random_composites(state: &mut u64) -> String {
+    let states = 4 + below(state, 4);
+    let split = 1 + below(state, states - 2);
+    let mut source = String::from("stateDiagram-v2\n");
+    if below(state, 2) == 0 {
+        source.push_str("direction LR\n");
+    }
+    source.push_str("state C {\n");
+    for member in 0..split {
+        source.push_str(&format!("S{member} : state {member}\n"));
+    }
+    source.push_str("}\n");
+    if below(state, 2) == 0 {
+        source.push_str(&format!("state D {{\nS{split} : state {split}\n}}\n"));
+    }
+    for _ in 0..states + below(state, 3) {
+        let (from, to) = (below(state, states), below(state, states));
+        if from != to {
+            source.push_str(&format!("S{from} --> S{to}\n"));
+        }
+    }
+    source
+}
+
+/// Composite states and architecture groups reach the layout as subgraphs,
+/// so the same rule holds for them.
+#[test]
+fn aligning_puts_no_state_or_service_on_a_block_it_is_not_in() {
+    let mut state = 0x57A7_u64;
+    let mut graphs = Vec::new();
+    for _ in 0..200 {
+        let source = random_composites(&mut state);
+        let graph = crate::parser::state::parse(&source).expect("source parses");
+        graphs.push((source, graph));
+    }
+    let architecture = "architecture-beta\n    group api(cloud)[API]\n    group data(cloud)[Data]\n\
+        \x20   service web(server)[Web] in api\n    service auth(server)[Auth] in api\n\
+        \x20   service db(database)[Database] in data\n    service cdn(internet)[CDN]\n\
+        \x20   cdn:R --> L:web\n    web:B --> T:db\n    auth:B --> T:db";
+    let parsed = crate::parser::architecture::parse(architecture).expect("source parses");
+    let graph = crate::render::architecture::architecture_to_flowchart_graph(&parsed);
+    graphs.push((architecture.to_owned(), graph));
+    let mut with_blocks = 0;
+    for (source, graph) in &graphs {
+        with_blocks += usize::from(!graph.subgraphs.is_empty());
+        let (before, after) = (
+            on_foreign_subgraphs(graph, false),
+            on_foreign_subgraphs(graph, true),
+        );
+        let added: Vec<_> = after.difference(&before).collect();
+        assert!(
+            added.is_empty(),
+            "{added:?} moved onto a block in:\n{source}"
+        );
+    }
+    assert_eq!(with_blocks, graphs.len(), "every input must have a block");
+}

@@ -203,6 +203,8 @@ fn hull<'a>(
 }
 
 /// Whether a node not in `inside` shares any of the flow that `span` covers.
+/// Nodes only: a subgraph's border and title can reach further than its
+/// members, which is why every move is also checked by [`move_across`].
 fn any_level_with(
     positions: &HashMap<String, (usize, usize)>,
     graph: &Graph,
