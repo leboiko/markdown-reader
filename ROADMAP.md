@@ -171,6 +171,10 @@ feature from CHANGELOG follow-ups.)_
 - **Floating notes (`note "text" as N1`)** — Mermaid's no-anchor form.
   Rendering is ill-specified upstream; defer until someone files a real
   use case.
+- **Upgrade `ascii-dag` to 0.10.1 or later** — fixes subgraph layouts that
+  differ between renders of one source; then un-ignore
+  `default_layout_is_deterministic_around_a_subgraph`. Needs an API migration
+  and a review of every changed layout: `docs/issues/layout-determinism.md`.
 - **Sugiyama sub-phase 4b** — When upstream `ascii-dag` adds proper
   `level_spacing` / `node_spacing` config support, remove our
   `extra_per_layer` post-pass and let ascii-dag control spacing

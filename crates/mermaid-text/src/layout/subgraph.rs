@@ -290,3 +290,93 @@ fn compute_bounds_recursive(
     out.push(bounds.clone());
     Some(bounds)
 }
+
+/// Topologically sort `members` (Kahn's algorithm) over the edges of `graph`
+/// that run between two of them. Self-edges are ignored.
+///
+/// Members that no edge orders keep the order of `members`: the queue is
+/// seeded from that slice, never from a hash map, so one source always sorts
+/// the same way. Members on a cycle are left out, which makes the result
+/// shorter than `members`; the caller decides what to do with them.
+pub(crate) fn topo_sort_acyclic_members<'a>(members: &[&'a str], graph: &'a Graph) -> Vec<&'a str> {
+    let position: HashMap<&str, usize> = members.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+    let mut successors: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
+    let mut in_degree = vec![0usize; members.len()];
+    for edge in &graph.edges {
+        let (Some(&from), Some(&to)) = (
+            position.get(edge.from.as_str()),
+            position.get(edge.to.as_str()),
+        ) else {
+            continue;
+        };
+        if from != to {
+            successors[from].push(to);
+            in_degree[to] += 1;
+        }
+    }
+
+    let mut queue: std::collections::VecDeque<usize> =
+        (0..members.len()).filter(|&i| in_degree[i] == 0).collect();
+    let mut order = Vec::with_capacity(members.len());
+    while let Some(node) = queue.pop_front() {
+        order.push(members[node]);
+        for &next in &successors[node] {
+            in_degree[next] -= 1;
+            if in_degree[next] == 0 {
+                queue.push_back(next);
+            }
+        }
+    }
+    order
+}
+
+#[cfg(test)]
+mod topo_tests {
+    use super::topo_sort_acyclic_members;
+    use crate::types::{Direction, Edge, Graph};
+
+    fn graph_with(edges: &[(&str, &str)]) -> Graph {
+        let mut graph = Graph::new(Direction::TopToBottom);
+        for (from, to) in edges {
+            graph.edges.push(Edge::new(*from, *to, None));
+        }
+        graph
+    }
+
+    #[test]
+    fn members_no_edge_orders_keep_the_order_given() {
+        let graph = graph_with(&[("D", "E"), ("B", "E"), ("C", "E"), ("A", "E")]);
+        let sorted = topo_sort_acyclic_members(&["D", "B", "E", "C", "A"], &graph);
+        assert_eq!(sorted, ["D", "B", "C", "A", "E"]);
+    }
+
+    #[test]
+    fn edges_put_sources_before_targets() {
+        let graph = graph_with(&[("C", "B"), ("B", "A")]);
+        assert_eq!(
+            topo_sort_acyclic_members(&["A", "B", "C"], &graph),
+            ["C", "B", "A"]
+        );
+    }
+
+    #[test]
+    fn self_edges_and_edges_to_outsiders_do_not_count() {
+        let graph = graph_with(&[("A", "A"), ("X", "A"), ("B", "Y"), ("B", "A")]);
+        assert_eq!(topo_sort_acyclic_members(&["A", "B"], &graph), ["B", "A"]);
+    }
+
+    #[test]
+    fn members_on_a_cycle_are_left_out() {
+        let graph = graph_with(&[("A", "B"), ("B", "A"), ("C", "A")]);
+        assert_eq!(topo_sort_acyclic_members(&["A", "B", "C"], &graph), ["C"]);
+    }
+
+    #[test]
+    fn repeated_edges_are_counted_once_per_edge() {
+        let graph = graph_with(&[("A", "B"), ("A", "B"), ("B", "C")]);
+        assert_eq!(
+            topo_sort_acyclic_members(&["C", "B", "A"], &graph),
+            ["A", "B", "C"]
+        );
+    }
+}

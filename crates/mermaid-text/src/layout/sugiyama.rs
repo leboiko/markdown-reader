@@ -57,7 +57,7 @@ use ascii_dag::{Graph as AGraph, LayoutConfig as ALayoutConfig};
 use unicode_width::UnicodeWidthStr;
 
 use crate::layout::layered::{LayoutConfig, LayoutResult, node_box_height, node_box_width};
-use crate::layout::subgraph::parallel_label_extra;
+use crate::layout::subgraph::{parallel_label_extra, topo_sort_acyclic_members};
 use crate::types::{Direction, Graph, Subgraph};
 
 // ---------------------------------------------------------------------------
@@ -292,45 +292,13 @@ fn transpose_subgraph_positions(
 /// detected (shouldn't happen in valid Mermaid flowcharts), returns members
 /// in declaration order as a fallback.
 fn topo_sort_members(members: &[&str], graph: &Graph) -> Vec<String> {
-    let member_set: HashSet<&str> = members.iter().copied().collect();
-    let mut succ: HashMap<&str, Vec<&str>> = members.iter().map(|&m| (m, Vec::new())).collect();
-    let mut in_degree: HashMap<&str, usize> = members.iter().map(|&m| (m, 0usize)).collect();
-
-    for edge in &graph.edges {
-        let (f, t) = (edge.from.as_str(), edge.to.as_str());
-        if member_set.contains(f) && member_set.contains(t) && f != t {
-            succ.entry(f).or_default().push(t);
-            *in_degree.entry(t).or_default() += 1;
-        }
-    }
-
-    let mut queue: std::collections::VecDeque<&str> = members
-        .iter()
-        .filter(|&&m| in_degree.get(m).copied().unwrap_or(0) == 0)
-        .copied()
-        .collect();
-    let mut order: Vec<String> = Vec::with_capacity(members.len());
-    while let Some(node) = queue.pop_front() {
-        order.push(node.to_owned());
-        let succs: Vec<&str> = succ.get(node).cloned().unwrap_or_default();
-        for s in succs {
-            let d = in_degree.entry(s).or_default();
-            *d = d.saturating_sub(1);
-            if *d == 0 {
-                queue.push_back(s);
-            }
-        }
-    }
-    // Cycle fallback: return declaration order for any node not in the topo result.
+    let mut order = topo_sort_acyclic_members(members, graph);
+    // Cycle fallback: members on a cycle follow in declaration order.
     if order.len() < members.len() {
-        let in_order: HashSet<String> = order.iter().cloned().collect();
-        for &m in members {
-            if !in_order.contains(m) {
-                order.push(m.to_owned());
-            }
-        }
+        let sorted: HashSet<&str> = order.iter().copied().collect();
+        order.extend(members.iter().copied().filter(|m| !sorted.contains(m)));
     }
-    order
+    order.into_iter().map(str::to_owned).collect()
 }
 
 /// Register every mermaid subgraph with `adag` using its native cluster API.
@@ -842,8 +810,9 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     //      Within-layer (perpendicular axis) coordinate is shifted
     //      to clear the lowest existing max-level box so the
     //      promoted marker does not overlap. Multi-`__end__` fixtures
-    //      slot consecutively; their relative ordering is the IR
-    //      iteration order, which is stable across runs.
+    //      slot consecutively, in declaration order. (The IR's own order
+    //      follows within-level position, which ascii-dag 0.9.1 can vary
+    //      between runs for diagrams with subgraphs.)
     {
         let max_level = raw_positions
             .iter()
@@ -895,18 +864,24 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
 
             if let Some(target_flow) = max_level_flow {
                 let mut next_within = max_level_within_extent.unwrap_or(0);
-                for (id, col, row, level) in raw_positions.iter_mut() {
-                    if *level < max_level && sinks.contains(id) {
-                        *level = max_level;
-                        if transpose {
-                            *col = target_flow;
-                            *row = next_within + 1;
-                            next_within = *row + node_box_height(graph, id);
-                        } else {
-                            *row = target_flow;
-                            *col = next_within + 1;
-                            next_within = *col + node_box_width(graph, id);
-                        }
+                let mut promoted: Vec<usize> = (0..raw_positions.len())
+                    .filter(|&i| {
+                        let (id, _, _, level) = &raw_positions[i];
+                        *level < max_level && sinks.contains(id)
+                    })
+                    .collect();
+                promoted.sort_by_key(|&i| id_to_usize.get(&raw_positions[i].0).copied());
+                for i in promoted {
+                    let (id, col, row, level) = &mut raw_positions[i];
+                    *level = max_level;
+                    if transpose {
+                        *col = target_flow;
+                        *row = next_within + 1;
+                        next_within = *row + node_box_height(graph, id);
+                    } else {
+                        *row = target_flow;
+                        *col = next_within + 1;
+                        next_within = *col + node_box_width(graph, id);
                     }
                 }
             }

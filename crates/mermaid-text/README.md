@@ -72,8 +72,9 @@ For width-constrained output (terminal-friendly):
 let output = mermaid_text::render_with_width(src, Some(80)).unwrap();
 ```
 
-The output is a plain `String` — deterministic, newline-delimited, no ANSI
-escapes.  Agents and pipelines can parse it line-by-line or search for node
+The output is a plain `String` — newline-delimited, no ANSI escapes, and the
+same for the same input (one exception with subgraphs is listed under
+[Limitations](#limitations)).  Agents and pipelines can parse it line-by-line or search for node
 labels by substring.
 
 ### CLI
@@ -567,6 +568,13 @@ render time proportionally.
 
 ## Limitations
 
+- **Subgraph layouts can differ between renders** — with the default layout,
+  a diagram that has subgraphs (flowchart subgraphs, composite states,
+  architecture groups) can come out in more than one arrangement when a
+  subgraph and another node tie for position. Pass `--native`
+  (`LayoutBackend::Native`) for flowcharts and state diagrams to get one
+  arrangement every time; architecture diagrams have no such switch. See
+  `docs/issues/layout-determinism.md`.
 - **Dotted junctions render as solid** — Unicode has no dotted T-junction or
   cross glyphs, so dotted segments revert to solid box-drawing characters at
   intersections.

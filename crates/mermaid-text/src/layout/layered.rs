@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
 
 use crate::layout::grid::BAR_THICKNESS;
-use crate::layout::subgraph::{SG_BORDER_PAD, parallel_label_extra};
+use crate::layout::subgraph::{SG_BORDER_PAD, parallel_label_extra, topo_sort_acyclic_members};
 use crate::types::{BarOrientation, Direction, Graph, NodeShape, Subgraph};
 
 // ---------------------------------------------------------------------------
@@ -100,6 +100,9 @@ pub enum LayoutBackend {
     /// `ascii-dag`-backed Sugiyama layout — proper crossing minimisation,
     /// dummy node insertion, and Brandes-Köpf coordinate assignment.
     /// **This is the default since 0.17.0.**
+    ///
+    /// With `ascii-dag` 0.9.1 a diagram with subgraphs can come out in more
+    /// than one arrangement from the same source; [`Self::Native`] cannot.
     Sugiyama,
     /// Native in-house layered layout.
     Native,
@@ -229,12 +232,13 @@ pub fn layout(graph: &Graph, config: &LayoutConfig) -> LayoutResult {
         order_within_layers_augmented(graph, &layers, &augmented_edges, &dummy_ids);
     // Strip dummies from each layer's bucket before geometry — they were
     // ranking-only, never meant to be drawn.
+    let dummy_set: std::collections::HashSet<&str> = dummy_ids.iter().map(String::as_str).collect();
     let ordered: Vec<Vec<String>> = ordered_with_dummies
         .into_iter()
         .map(|layer| {
             layer
                 .into_iter()
-                .filter(|id| !dummy_ids.contains(id))
+                .filter(|id| !dummy_set.contains(id.as_str()))
                 .collect()
         })
         .collect();
@@ -426,16 +430,18 @@ fn assign_layers(graph: &Graph) -> HashMap<String, usize> {
 /// unit-length segments through dummy nodes, one per intermediate layer.
 ///
 /// Returns `(augmented_edges, dummy_ids)`. The dummy IDs are also inserted
-/// into `layers` (mutating it) so callers can bucket them by rank.
+/// into `layers` (mutating it) so callers can bucket them by rank. They come
+/// back in creation order, because the order they are bucketed in decides
+/// barycenter ties: a hash set here made one input render several ways.
 ///
 /// Dummy IDs use a sentinel prefix (`__mermaid_text_dummy__`) chosen to be
 /// unlikely to collide with any user-declared node ID.
 fn augment_long_edges(
     edges: &[(String, String)],
     layers: &mut HashMap<String, usize>,
-) -> (Vec<(String, String)>, std::collections::HashSet<String>) {
+) -> (Vec<(String, String)>, Vec<String>) {
     let mut augmented = Vec::with_capacity(edges.len());
-    let mut dummy_ids = std::collections::HashSet::new();
+    let mut dummy_ids = Vec::new();
     let mut next_dummy = 0usize;
     for (from, to) in edges {
         let from_layer = match layers.get(from) {
@@ -464,7 +470,7 @@ fn augment_long_edges(
             next_dummy += 1;
             layers.insert(dummy_id.clone(), inter_layer);
             augmented.push((prev.clone(), dummy_id.clone()));
-            dummy_ids.insert(dummy_id.clone());
+            dummy_ids.push(dummy_id.clone());
             prev = dummy_id;
         }
         augmented.push((prev, to.clone()));
@@ -480,7 +486,7 @@ fn order_within_layers_augmented(
     graph: &Graph,
     layers: &HashMap<String, usize>,
     edges: &[(String, String)],
-    dummy_ids: &std::collections::HashSet<String>,
+    dummy_ids: &[String],
 ) -> Vec<Vec<String>> {
     let max_layer = layers.values().copied().max().unwrap_or(0);
     let num_layers = max_layer + 1;
@@ -593,48 +599,14 @@ fn order_buckets_inner(
                 if in_layer.len() <= 1 {
                     continue;
                 }
-                // Collect node IDs as owned strings to avoid holding a shared
-                // borrow of `layer_nodes` while we later mutate it.
-                let internal_ids: Vec<String> =
-                    in_layer.iter().map(|&i| layer_nodes[i].clone()).collect();
-
-                // Topological sort (Kahn's) of the subgraph's internal edges.
-                let internal_set: std::collections::HashSet<&str> =
-                    internal_ids.iter().map(String::as_str).collect();
-                let mut successors: HashMap<&str, Vec<&str>> =
-                    internal_set.iter().map(|&n| (n, Vec::new())).collect();
-                let mut in_degree: HashMap<&str, usize> =
-                    internal_set.iter().map(|&n| (n, 0usize)).collect();
-                for edge in &graph.edges {
-                    if internal_set.contains(edge.from.as_str())
-                        && internal_set.contains(edge.to.as_str())
-                    {
-                        successors
-                            .entry(edge.from.as_str())
-                            .or_default()
-                            .push(edge.to.as_str());
-                        *in_degree.entry(edge.to.as_str()).or_default() += 1;
-                    }
-                }
-                let mut queue: std::collections::VecDeque<&str> = in_degree
-                    .iter()
-                    .filter(|(_, d)| **d == 0)
-                    .map(|(&n, _)| n)
+                // Members that no edge orders keep their layer order. Owned
+                // strings, because `layer_nodes` is mutated below.
+                let members: Vec<&str> =
+                    in_layer.iter().map(|&i| layer_nodes[i].as_str()).collect();
+                let topo: Vec<String> = topo_sort_acyclic_members(&members, graph)
+                    .into_iter()
+                    .map(str::to_owned)
                     .collect();
-                let mut topo: Vec<String> = Vec::new();
-                while let Some(node) = queue.pop_front() {
-                    topo.push(node.to_owned());
-                    // Clone successor list to avoid borrow conflicts while we
-                    // mutate `in_degree` in the same loop body.
-                    let succs: Vec<&str> = successors.get(node).cloned().unwrap_or_default();
-                    for succ in succs {
-                        let d = in_degree.entry(succ).or_default();
-                        *d = d.saturating_sub(1);
-                        if *d == 0 {
-                            queue.push_back(succ);
-                        }
-                    }
-                }
                 // Write topo order back into the positions these nodes held in
                 // the layer. If Kahn's didn't complete (cycle), fall back to
                 // the existing order to avoid producing wrong output silently.
@@ -1497,6 +1469,19 @@ mod tests {
         ];
         let (augmented, dummies) = augment_long_edges(&edges, &mut layers);
         assert_eq!(dummies.len(), 3, "1 + 2 = 3 dummies total");
+        // Creation order, edge by edge: this order decides barycenter ties.
+        assert_eq!(
+            dummies,
+            [
+                "__mermaid_text_dummy__0",
+                "__mermaid_text_dummy__1",
+                "__mermaid_text_dummy__2"
+            ]
+        );
+        assert_eq!(
+            dummies.iter().map(|d| layers[d]).collect::<Vec<_>>(),
+            [1, 1, 2]
+        );
         // Augmented edge list grows by `(span-1) - 0` per long edge: A→C
         // becomes A→d0→C (2 edges, was 1), A→D becomes A→d1→d2→D (3
         // edges, was 1). Total: 1 (A→B unchanged) + 2 + 3 = 6.
