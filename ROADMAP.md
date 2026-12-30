@@ -172,10 +172,12 @@ feature from CHANGELOG follow-ups.)_
   Rendering is ill-specified upstream; defer until someone files a real
   use case.
 - **Sugiyama sub-phase 4b** — `ascii-dag` honours `level_spacing` /
-  `node_spacing` since 0.10. We still pass a fixed baseline (the values it
-  hardcoded before) and apply our own gaps in the `extra_per_layer` post-pass.
-  Remaining work: remove that post-pass and let ascii-dag control spacing
-  directly, with a review of every layout that shifts.
+  `node_spacing` since 0.10. We pin `node_spacing` to the value it hardcoded
+  before, place levels ourselves (`corrections::level_offsets`, a port of
+  0.9's spacing) and apply our own gaps in the `extra_per_layer` post-pass.
+  Letting ascii-dag control level spacing was measured and rejected for now
+  (69 snapshot files change and PR #82's arrow tails lose their room; see
+  `docs/issues/layout-determinism.md`).
 - **Sugiyama sub-phase 6** — Per-edge effective-direction tracking for
   parallel-edge widening inside orthogonal-override subgraphs; also
   fixes long edge-label placement when A→B runs through a tight

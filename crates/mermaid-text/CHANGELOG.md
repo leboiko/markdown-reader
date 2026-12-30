@@ -15,15 +15,17 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
-- The default layout backend now uses `ascii-dag` 0.11.0 (was 0.9.1). Some
-  diagrams are drawn differently, nearly all of them diagrams with subgraphs:
-  blocks and the nodes around them can sit a few cells elsewhere, and dense
-  ones can have more line crossings. In 2,000 random flowcharts with
-  subgraphs none drew one node on top of another (78 did on 0.9.1). In the
-  test corpus one diagram is slightly worse (`subgraphs_tb`: an edge enters a
-  subgraph through its side wall). Without
-  subgraphs, 1,939 of 2,000 render identically; the others differ in size by
-  at most 2 columns and 1 row.
+- The default layout backend now uses `ascii-dag` 0.11.0 (was 0.9.1).
+  Diagrams without subgraphs are drawn as before (2,000 of 2,000 random
+  flowcharts render identically). Diagrams with subgraphs can change: blocks
+  and the nodes around them can sit a few cells elsewhere. In 2,000 random
+  flowcharts with subgraphs, none drew one node on top of another (78 did on
+  0.9.1) and far fewer drew a node inside a subgraph it does not belong to
+  (153, was 1,145). The cost is more line crossings in dense ones (878 have
+  more `┼` than before, 456 fewer), most of them edges crossing a subgraph
+  border to reach a node that is now outside it. In the test corpus one
+  diagram is slightly worse (`subgraphs_tb`: an edge enters a subgraph
+  through its side wall).
 
 ### Fixed
 
@@ -36,6 +38,11 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - The default layout now also renders a diagram with subgraphs (flowchart
   subgraphs, composite states, architecture groups) the same way every time.
   `ascii-dag` 0.9.1 ordered tied subgraph blocks by hash-map iteration order.
+- Right-to-left and bottom-to-top diagrams no longer lose a small node next
+  to a much wider or taller one: `graph RL` with `A-->B[a very long label
+  here]` drew `B` over `A`.
+- Deeply nested subgraphs no longer slow rendering down with the square of
+  the nesting depth in `Graph::find_subgraph`.
 
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 
