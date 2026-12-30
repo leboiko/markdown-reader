@@ -348,32 +348,16 @@ impl Grid {
         self.width
     }
 
-    /// OR the given direction bits into the cell at `(col, row)` and update
-    /// the cell's glyph from the direction-to-char lookup table.
-    ///
-    /// Protected cells (rounded corners, arrow tips, labels) are left alone —
-    /// their glyph is preserved and the direction bits are not recorded.
-    /// Out-of-bounds writes are silently ignored.
+    /// Merge a segment into the direction mask, preserving protected glyphs.
     pub(crate) fn add_dirs(&mut self, col: usize, row: usize, bits: u8) {
         if row >= self.height || col >= self.width || self.wide_continuation[row][col] {
             return;
         }
-        // Protected cells with NO direction bits are label text, arrow tips,
-        // or rounded corners — leave them alone. Protected cells WITH
-        // direction bits are box-drawing lines (subgraph border edges
-        // explicitly seed their bits via `seed_border_dirs` so an edge
-        // crossing one can OR in its own direction and produce a proper
-        // junction glyph (┴ ┬ ├ ┤ ┼) instead of the bare border line.
-        if self.protected[row][col] && self.directions[row][col] == 0 {
-            return;
-        }
-        self.directions[row][col] |= bits;
-        self.set(col, row, DIR_TO_CHAR[self.directions[row][col] as usize]);
+        self.replace_dirs(col, row, self.directions[row][col] | bits);
     }
 
     /// Replace a route cell's direction mask with the exact set derived from
-    /// the final routed paths. Protected zero-mask cells (for example another
-    /// edge's arrow tip) remain untouched.
+    /// the final routed paths. Protected zero-mask cells remain untouched.
     pub(crate) fn replace_dirs(&mut self, col: usize, row: usize, bits: u8) {
         if row >= self.height || col >= self.width {
             return;
@@ -382,7 +366,12 @@ impl Grid {
             return;
         }
         self.directions[row][col] = bits;
-        self.set(col, row, DIR_TO_CHAR[bits as usize]);
+        // A protected subgraph border should show the new junction. A tip
+        // covering a previous route must keep its glyph, but erase_path still
+        // needs the updated mask underneath it. Entry zero is a blank.
+        if !self.protected[row][col] || DIR_TO_CHAR[1..].contains(&self.cells[row][col]) {
+            self.set(col, row, DIR_TO_CHAR[bits as usize]);
+        }
     }
 
     /// Record direction bits at `(col, row)` *without* writing the glyph or
@@ -568,12 +557,8 @@ impl Grid {
         self.obstacles[row][col] == Obstacle::NodeBox
     }
 
-    /// Return `true` if a routed path cell can visibly stamp direction bits.
-    ///
-    /// Protected cells with zero direction bits are reserved for labels,
-    /// rounded corners, or tips and would silently drop `add_dirs` writes.
-    /// Protected cells that already carry direction bits are border-line cells
-    /// and remain legal path cells because later writes merge into junctions.
+    /// Whether a route can contribute direction bits here. A protected cell
+    /// with an existing mask can accept bits even under a fixed glyph.
     pub(crate) fn can_draw_path_cell(&self, col: usize, row: usize) -> bool {
         if row >= self.height || col >= self.width {
             return false;
@@ -2054,6 +2039,30 @@ mod tests {
         // Tip cell is unprotected — adding direction bits should write a glyph.
         g.add_dirs(5, 2, DIR_LEFT | DIR_RIGHT);
         assert_eq!(g.get(5, 2), '─');
+    }
+
+    #[test]
+    fn erasing_a_tip_reveals_the_junction_underneath() {
+        let mut grid = Grid::new(5, 5);
+        let vertical = [(2, 0), (2, 1), (2, 2), (2, 3), (2, 4)];
+        let incoming = [(0, 2), (1, 2), (2, 2)];
+        grid.draw_routed_path(&vertical, arrow::DOWN);
+        grid.draw_routed_path(&incoming, arrow::RIGHT);
+        let outgoing = [(2, 2), (3, 2), (4, 2)];
+        grid.draw_routed_path(&outgoing, arrow::RIGHT);
+        assert_eq!(grid.get(2, 2), arrow::RIGHT);
+        grid.erase_path(&incoming);
+        assert_eq!(grid.get(2, 2), '├');
+    }
+
+    #[test]
+    fn seeded_protected_border_still_accepts_crossings() {
+        let mut grid = Grid::new(3, 3);
+        grid.set(1, 1, '─');
+        grid.protect_cell(1, 1);
+        grid.seed_border_dirs(1, 1, DIR_LEFT | DIR_RIGHT);
+        grid.add_dirs(1, 1, DIR_UP | DIR_DOWN);
+        assert_eq!(grid.get(1, 1), '┼');
     }
 
     #[test]
