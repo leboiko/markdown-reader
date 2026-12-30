@@ -7,11 +7,11 @@ expression: out
   │  Line two  │
   │ Line three │
   └────────────┘
-         │
-         │
-         │
-         │
-        ┌┘
+        │
+        │
+        │
+        │
+        │
      ┌──▾──┐
      │ End │
      └─────┘
