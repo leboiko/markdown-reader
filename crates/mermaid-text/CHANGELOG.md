@@ -5,6 +5,11 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
+### Fixed
+
+- Flowchart subgraph titles no longer display their enclosing double quotes.
+  Quoted titles can contain literal square brackets.
+
 ### Added
 
 - Default-on `gantt` feature allows embedders to disable Gantt support and its
