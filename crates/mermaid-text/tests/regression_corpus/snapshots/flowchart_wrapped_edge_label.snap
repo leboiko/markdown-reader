@@ -12,8 +12,6 @@ expression: natural
           emitOutboxEvent
           (fire-and-forget)
 
-
-
    ┌───┐       ┌───┐
    │ C │──────▸│ D │
    └───┘       └───┘

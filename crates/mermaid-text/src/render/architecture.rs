@@ -119,10 +119,10 @@ fn arch_edge_to_flowchart_edge(edge: &ArchEdge) -> Edge {
 /// when the output would exceed `max_width`.
 fn render_flowchart_graph(graph: &Graph, max_width: Option<usize>) -> String {
     // Tighter default for architecture-beta: no label clearance needed.
-    // The Sugiyama backend has a hardcoded 3-cell baseline gap; layer_gap only
-    // adds extra beyond that. Setting layer_gap=2 (below the baseline) means
-    // no extra spacing is added — we get the minimum 3-cell gap rather than the
-    // default 6 cells. node_gap=1 reduces horizontal sibling spacing slightly.
+    // The Sugiyama backend only adds `layer_gap - 3` cells to each level, so
+    // layer_gap=2 adds nothing: levels keep the smallest gap the backend
+    // leaves, not the wider default. node_gap=1 reduces horizontal sibling
+    // spacing slightly.
     let default_cfg = LayoutConfig::with_gaps(2, 1);
     let result = layout_and_render(graph, &default_cfg);
 
@@ -313,48 +313,29 @@ mod tests {
             "old Phase-1 Connections: summary must not appear after Path A upgrade:\n{out}"
         );
 
-        // Stronger property: the edge must produce visible routing CHARACTERS
-        // OUTSIDE the service-box rectangles. The previous assertion (any `─`)
-        // is satisfied by subgraph borders and box tops/bottoms even when no
-        // edges render — we need to count connector chars in the area BETWEEN
-        // the two services.
-        //
-        // Strategy: render the same diagram WITHOUT the edge and compare
-        // the count of vertical/horizontal box-drawing chars. A real edge
-        // adds at least one new connector glyph.
-        let no_edge_src = "architecture-beta
-    group cluster(cloud)[Cluster]
-    service svc_a(server)[Alpha] in cluster
-    service svc_b(database)[Beta] in cluster";
-        let no_edge_out = render(&parsed(no_edge_src), None);
-        let connector_count = |s: &str| -> usize {
-            s.chars()
-                .filter(|c| {
-                    matches!(
-                        *c,
-                        '─' | '│'
-                            | '┌'
-                            | '┐'
-                            | '└'
-                            | '┘'
-                            | '├'
-                            | '┤'
-                            | '┬'
-                            | '┴'
-                            | '┼'
-                            | '▸'
-                            | '▴'
-                            | '▾'
-                            | '◂'
-                    )
-                })
-                .count()
+        // Stronger property: a connector must cross the gap BETWEEN the two
+        // service boxes. Any `─` or `│` elsewhere is satisfied by the group
+        // border and the boxes themselves even when no edge renders.
+        let lines: Vec<&str> = out.lines().collect();
+        let row_of = |label: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(label))
+                .unwrap_or_else(|| panic!("no {label} row in:\n{out}"))
         };
-        let with_edge = connector_count(&out);
-        let without_edge = connector_count(&no_edge_out);
+        // A box is three rows, so the label row +2 is the first row clear of it.
+        let (after_alpha, before_beta) = (row_of("Alpha") + 2, row_of("Beta") - 1);
         assert!(
-            with_edge > without_edge,
-            "edge added 0 visible routing connectors (with_edge={with_edge}, without_edge={without_edge}). Edge wasn't actually drawn — translator likely lost the edge or router skipped it.\nWITH edge:\n{out}\nWITHOUT edge:\n{no_edge_out}"
+            after_alpha < before_beta,
+            "Alpha must sit above Beta:\n{out}"
+        );
+        let gap = &lines[after_alpha..before_beta];
+        assert!(
+            gap.iter().all(|line| {
+                let inside = line.trim().trim_matches('│');
+                inside.contains('│')
+            }),
+            "the edge must run through every row between the two boxes:\n{out}"
         );
     }
 

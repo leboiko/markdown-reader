@@ -2,9 +2,7 @@
 source: crates/mermaid-text/tests/regression_corpus.rs
 expression: natural
 ---
-   ┌───┐       ┌─────┐
-   │ A │──────▸│ Sub │
- ╭─└ub─┘─╮     └─────┘
+ ╭─Sub───╮
  │       │
  │ ┌───┐ │
  │ │ X │ │
@@ -21,3 +19,9 @@ expression: natural
  │ └───┘ │
  │       │
  ╰───────╯
+
+
+
+   ┌───┐       ┌─────┐
+   │ A │──────▸│ Sub │
+   └───┘       └─────┘

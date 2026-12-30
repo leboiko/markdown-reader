@@ -13,6 +13,20 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   Markdown-string emphasis. Plain output omits markup; colored output preserves
   bold and italic alongside foreground/background colors (#69).
 
+### Changed
+
+- The default layout backend now uses `ascii-dag` 0.11.0 (was 0.9.1).
+  Diagrams without subgraphs are drawn as before (2,000 of 2,000 random
+  flowcharts render identically). Diagrams with subgraphs can change: blocks
+  and the nodes around them can sit a few cells elsewhere. In 2,000 random
+  flowcharts with subgraphs, none drew one node on top of another (78 did on
+  0.9.1) and far fewer drew a node inside a subgraph it does not belong to
+  (153, was 1,145). The cost is more line crossings in dense ones (878 have
+  more `┼` than before, 456 fewer), most of them edges crossing a subgraph
+  border to reach a node that is now outside it. In the test corpus one
+  diagram is slightly worse (`subgraphs_tb`: an edge enters a subgraph
+  through its side wall).
+
 ### Fixed
 
 - LR/RL flowcharts and state diagrams prefer a horizontal stroke before
@@ -29,6 +43,20 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   now avoids nodes, other labels and the label's own edge, not just the first
   line. When no clean position exists the label goes where it damages least
   instead of the first position that fits (#82).
+- The native layout (`LayoutBackend::Native`, `--native`) now renders one
+  source the same way every time. Two decisions followed hash-map iteration
+  order: the order of long edges' stand-in nodes in a layer, and the order of
+  members that no edge orders in a subgraph whose direction is perpendicular
+  to its parent's. Both backends now share one topological sort for such
+  members, and it ignores self-edges.
+- The default layout now also renders a diagram with subgraphs (flowchart
+  subgraphs, composite states, architecture groups) the same way every time.
+  `ascii-dag` 0.9.1 ordered tied subgraph blocks by hash-map iteration order.
+- Right-to-left and bottom-to-top diagrams no longer lose a small node next
+  to a much wider or taller one: `graph RL` with `A-->B[a very long label
+  here]` drew `B` over `A`.
+- Deeply nested subgraphs no longer slow rendering down with the square of
+  the nesting depth in `Graph::find_subgraph`.
 
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 

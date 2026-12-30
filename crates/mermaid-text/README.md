@@ -72,8 +72,8 @@ For width-constrained output (terminal-friendly):
 let output = mermaid_text::render_with_width(src, Some(80)).unwrap();
 ```
 
-The output is a plain `String` — deterministic, newline-delimited, no ANSI
-escapes.  Agents and pipelines can parse it line-by-line or search for node
+The output is a plain `String` — newline-delimited, no ANSI escapes, and the
+same for the same input.  Agents and pipelines can parse it line-by-line or search for node
 labels by substring.
 
 ### CLI

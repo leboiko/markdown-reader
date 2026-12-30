@@ -12,8 +12,6 @@ expression: constrained
           emitOutboxEvent
           (fire-and-forget)
 
-
-
    ┌───┐       ┌───┐
    │ C │──────▸│ D │
    └───┘       └───┘
