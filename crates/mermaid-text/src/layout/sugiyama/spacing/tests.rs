@@ -310,3 +310,50 @@ fn no_node_lands_on_another() {
         }
     }
 }
+
+#[test]
+fn a_straight_edge_takes_no_routing_row() {
+    // C-->D drops straight through the span A-->B turns across.
+    let nodes = [("A", 0, 0), ("B", 1, 20), ("C", 0, 10), ("D", 1, 10)];
+    let out = offsets("graph TD\nA-->B\nC-->D", &nodes, &[0, 0]);
+    assert_eq!(out, [0, 5]);
+}
+
+#[test]
+fn a_block_entered_from_above_is_laid_out_under_its_sources() {
+    let (graph, out) = laid_out(
+        "graph TD\nsubgraph F\nUI[Browser UI]\nSW[Service Worker]\nend\n\
+         subgraph B\nAPI[REST API]-->DB\nend\nUI-->API\nSW-->API",
+    );
+    let sources = median_center(&out, &graph, ["UI", "SW"], false).expect("placed");
+    let api = extent(&out, &graph, "API", true).expect("placed");
+    assert!(
+        (api.0 as f64..api.1 as f64).contains(&sources),
+        "API spans {api:?}, its sources' middle is {sources}"
+    );
+}
+
+/// Running the two passes on a finished layout must not keep moving things:
+/// no second shift, and no creeping away from the leading edge.
+#[test]
+fn the_alignment_passes_settle_without_drifting() {
+    let mut state = 0x5E77_u64;
+    for _ in 0..600 {
+        let source = random_clustered(&mut state);
+        let (graph, mut positions) = laid_out(&source);
+        let pass = |positions: &mut Positions| {
+            align_loose_nodes(positions, &graph);
+            align_entered_subgraphs(positions, &graph);
+        };
+        let across = usize::from(graph.direction.is_horizontal());
+        let lowest = |p: &Positions| p.values().map(|&(c, r)| [c, r][across]).min();
+        pass(&mut positions);
+        let once = positions.clone();
+        pass(&mut positions);
+        assert_eq!(positions, once, "a second pass moved nodes in:\n{source}");
+        for _ in 0..6 {
+            pass(&mut positions);
+        }
+        assert_eq!(lowest(&positions), lowest(&once), "drift in:\n{source}");
+    }
+}
