@@ -13,6 +13,11 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   Markdown-string emphasis. Plain output omits markup; colored output preserves
   bold and italic alongside foreground/background colors (#69).
 
+### Changed
+
+- Keep unrelated nodes out of a single overlapping top-to-bottom terminal
+  subgraph when it is detached or has one straight entry.
+
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 
 ### Fixed
