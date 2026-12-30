@@ -3,7 +3,7 @@ source: crates/mermaid-text/tests/snapshots.rs
 expression: out
 ---
 ┌───┐               ┌───┐
-│ A │────┐┌───┐    ▸│ C │
-└─▴─┘    ▸│ B │────┘└─┬─┘
+│ A │──┐  ┌───┐  ┌─▸│ C │
+└─▴─┘  └─▸│ B │──┘  └─┬─┘
   │       └───┘       ┘
   └───────────────────┘

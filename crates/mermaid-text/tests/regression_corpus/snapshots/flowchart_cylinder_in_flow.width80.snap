@@ -2,9 +2,7 @@
 source: crates/mermaid-text/tests/regression_corpus.rs
 expression: constrained
 ---
-
-
 ┌─────┐     ╭──────────╮     ┌───────┐     ┌────────┐
-│ App │────┐│ ──────── │    ▸│ Cache │────▸│ Output │
-└─────┘    ▸│ Database │────┘└───────┘     └────────┘
+│ App │──┐  │ ──────── │  ┌─▸│ Cache │────▸│ Output │
+└─────┘  └─▸│ Database │──┘  └───────┘     └────────┘
             ╰──────────╯

@@ -4,9 +4,9 @@ expression: out
 ---
                                                ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
                                                │                                                                                             ╭────────────────────────────────╮
-╭─────╮       ╭───────────────────────────────╮│      ╭─────────────────────────────────────────────╮                                       ▸│ One probe call allowed through │
-(  ●  )──────┐│   All DB calls pass through   ││      │ DB calls skipped (sleep for probe interval) │                                       │╰────────────────────────────────╯
-╰─────╯      ▸│ Counting consecutive failures │├─────▸│             No writes attempted             │───────────────────────────────────────┘                 ┘
-              ╰───────────────▴───────────────╯│      ╰──────────────────────▴──────────────────────╯                   probe interval elapsed probe fails (increased backoff)
+╭─────╮       ╭───────────────────────────────╮│      ╭─────────────────────────────────────────────╮                                     ┌─▸│ One probe call allowed through │
+(  ●  )────┐  │   All DB calls pass through   ││      │ DB calls skipped (sleep for probe interval) │               probe interval elapsed│  ╰────────────────────────────────╯
+╰─────╯    └─▸│ Counting consecutive failures │├─────▸│             No writes attempted             │─────────────────────────────────────┘                   ┘
+              ╰───────────────▴───────────────╯│      ╰──────────────────────▴──────────────────────╯                                          probe fails (increased backoff)
                               └────────────────┘ 5 consecutive failures      └────────────────────────────────────────────────────────────────────────────────┘
                                         probe succeeds

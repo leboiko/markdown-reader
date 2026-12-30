@@ -2,9 +2,7 @@
 source: crates/mermaid-text/tests/regression_corpus.rs
 expression: natural
 ---
-
-
 ┌─────┐     ╭──────────╮     ┌───────┐     ┌────────┐
-│ App │────┐│ ──────── │    ▸│ Cache │────▸│ Output │
-└─────┘    ▸│ Database │────┘└───────┘     └────────┘
+│ App │──┐  │ ──────── │  ┌─▸│ Cache │────▸│ Output │
+└─────┘  └─▸│ Database │──┘  └───────┘     └────────┘
             ╰──────────╯

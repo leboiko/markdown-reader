@@ -3,11 +3,11 @@ source: crates/mermaid-text/tests/regression_corpus.rs
 expression: constrained
 ---
                       ╭──────────╮
-                     ▸(  Circle  )────────┐
-                     │╰──────────╯        │
-┌─────────────┐──────┘                    ▸╱─────────╲
-│ Square Rect │   Link text                │ Rhombus │
-└─────────────┘──────┐                    ▸╲─────────╱
-                     │╭────────────╮      │
-                     ▸│ Round Rect │──────┘
+                   ┌─▸(  Circle  )──────┐
+                   │  ╰──────────╯      │
+┌─────────────┐────┘                    └─▸╱─────────╲
+│ Square Rect │  Link text                 │ Rhombus │
+└─────────────┘────┐                    ┌─▸╲─────────╱
+                   │  ╭────────────╮    │
+                   └─▸│ Round Rect │────┘
                       ╰────────────╯

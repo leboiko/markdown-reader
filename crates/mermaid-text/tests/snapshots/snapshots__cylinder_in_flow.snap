@@ -2,9 +2,7 @@
 source: crates/mermaid-text/tests/snapshots.rs
 expression: out
 ---
-
-
 ┌─────┐     ╭──────────╮     ┌───────┐     ┌────────┐
-│ App │────┐│ ──────── │    ▸│ Cache │────▸│ Output │
-└─────┘    ▸│ Database │────┘└───────┘     └────────┘
+│ App │──┐  │ ──────── │  ┌─▸│ Cache │────▸│ Output │
+└─────┘  └─▸│ Database │──┘  └───────┘     └────────┘
             ╰──────────╯

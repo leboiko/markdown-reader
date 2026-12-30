@@ -161,7 +161,7 @@ enum Obstacle {
     /// a long detour. A new edge crossing it vertically produces a
     /// perpendicular crossing (`┼`), charged `CROSS_AXIS_COST` (3) —
     /// visually acceptable, so A\* takes the clean crossing instead of
-    /// a detour. Both costs are tuned in `Grid::route_edge_with_inner_cost`;
+    /// a detour. Both costs are tuned in `Grid::route_with_costs`;
     /// see the comment block there for the rationale (lower than
     /// graph-easy's 30/6 to keep bidirectional pairs inside their
     /// subgraph box).
@@ -178,6 +178,15 @@ enum Obstacle {
     /// hefty extra penalty so the perimeter route is preferred over a
     /// shortcut through the diagram body.
     InnerArea,
+}
+
+/// What one routing request charges on top of the shared step costs.
+#[derive(Debug, Clone, Copy, Default)]
+struct RouteCosts {
+    /// Added per `InnerArea` cell; non-zero only for back-edges.
+    inner_area: f32,
+    /// Penalise vertical moves at the arrow tip so it gets a horizontal tail.
+    prefer_tail: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1431,15 +1440,33 @@ impl Grid {
         // Forward edges treat InnerArea cells as free space — the
         // shortest path through the diagram body is fine when the
         // edge naturally lives there.
-        self.route_edge_with_inner_cost(
+        self.route_with_costs(
             col1,
             row1,
             col2,
             row2,
             horizontal_first,
             arrow_direction,
-            0.0,
+            RouteCosts::default(),
         )
+    }
+
+    /// Like [`Grid::route_edge`] with a horizontal-first start, but A\* is
+    /// charged for moving vertically at the tip, so LR/RL arrows end in a
+    /// horizontal stroke (`└─▸`) rather than a vertical line into the tip.
+    pub(crate) fn route_edge_with_tail(
+        &mut self,
+        col1: usize,
+        row1: usize,
+        col2: usize,
+        row2: usize,
+        arrow_direction: char,
+    ) -> Option<Vec<(usize, usize)>> {
+        let costs = RouteCosts {
+            prefer_tail: true,
+            ..RouteCosts::default()
+        };
+        self.route_with_costs(col1, row1, col2, row2, true, arrow_direction, costs)
     }
 
     /// Route a back-edge that should prefer the perimeter over a
@@ -1464,22 +1491,25 @@ impl Grid {
         // crossing costs about the same as crossing two existing
         // edges — meaningful but not prohibitive.
         const BACK_EDGE_INNER_COST: f32 = 8.0;
-        self.route_edge_with_inner_cost(
+        let costs = RouteCosts {
+            inner_area: BACK_EDGE_INNER_COST,
+            ..RouteCosts::default()
+        };
+        self.route_with_costs(
             col1,
             row1,
             col2,
             row2,
             horizontal_first,
             arrow_direction,
-            BACK_EDGE_INNER_COST,
+            costs,
         )
     }
 
-    /// Shared A* core for [`route_edge`] and [`route_back_edge`].
-    /// `inner_area_cost` is added per cell when the path crosses an
-    /// `Obstacle::InnerArea` (zero for forward edges).
+    /// Shared A* core for [`Grid::route_edge`], [`Grid::route_edge_with_tail`]
+    /// and [`Grid::route_back_edge`]; `costs` is what tells them apart.
     #[allow(clippy::too_many_arguments)]
-    fn route_edge_with_inner_cost(
+    fn route_with_costs(
         &mut self,
         col1: usize,
         row1: usize,
@@ -1487,7 +1517,7 @@ impl Grid {
         row2: usize,
         horizontal_first: bool,
         arrow_direction: char,
-        inner_area_cost: f32,
+        costs: RouteCosts,
     ) -> Option<Vec<(usize, usize)>> {
         // Cost constants.
         //
@@ -1505,6 +1535,12 @@ impl Grid {
         const SAME_AXIS_COST: f32 = 10.0;
         const CROSS_AXIS_COST: f32 = 3.0;
         const CORNER_PENALTY: f32 = 0.5;
+        // Above one bend, so the turn moves back to leave a tail; below a
+        // crossing, so a tail alone never justifies producing `┼`.
+        const TAIL_PENALTY: f32 = 2.0 * CORNER_PENALTY;
+        // The tip and the cell before it: a vertical move into either column
+        // leaves no horizontal stroke in front of the arrow.
+        const TAIL_COLUMNS: usize = 2;
         // 4-directional movement: Right, Down, Left, Up (indices 0..3).
         const DIRS: [(isize, isize); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
@@ -1585,13 +1621,22 @@ impl Grid {
                 // edges): biases A* to prefer the perimeter corridor
                 // over a shortcut through the diagram body.
                 if self.obstacles[nr][nc] == Obstacle::InnerArea {
-                    step += inner_area_cost;
+                    step += costs.inner_area;
                 }
                 // Corner penalty: direction change from previous step.
                 if dir_idx as u8 != current.dir {
                     step += CORNER_PENALTY;
                 }
 
+                // Arriving vertically at the tip saves a bend but leaves no
+                // horizontal stroke.
+                if costs.prefer_tail
+                    && !moving_horizontal
+                    && nr == row2
+                    && nc.abs_diff(col2) < TAIL_COLUMNS
+                {
+                    step += TAIL_PENALTY;
+                }
                 let new_g = current.g_cost + step;
                 if new_g < g_cost[nr][nc] {
                     g_cost[nr][nc] = new_g;

@@ -3,7 +3,7 @@ source: crates/mermaid-text/tests/regression_corpus.rs
 expression: natural
 ---
 ┌───┐               ┌───┐
-│ A │────┐┌───┐    ▸│ C │
-└─▴─┘    ▸│ B │────┘└─┬─┘
+│ A │──┐  ┌───┐  ┌─▸│ C │
+└─▴─┘  └─▸│ B │──┘  └─┬─┘
   │       └───┘       ┘
   └───────────────────┘
