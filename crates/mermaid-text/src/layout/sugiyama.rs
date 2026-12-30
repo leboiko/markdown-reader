@@ -51,6 +51,8 @@
 //!   the override). Accepted v1 limitation; see `apply_direction_overrides`
 //!   doc for the tradeoff note.
 
+mod spacing;
+
 use std::collections::{HashMap, HashSet};
 
 use ascii_dag::{CustomNode, Graph as AGraph, LayoutConfig as ALayoutConfig};
@@ -606,8 +608,7 @@ fn smooth_singleton_layers(positions: &mut HashMap<String, (usize, usize)>, grap
         } else {
             node_box_width(graph, id)
         };
-        let half_span = (size.saturating_sub(1) as f64) / 2.0;
-        let new_start = (target_center - half_span).round().max(0.0) as usize;
+        let new_start = spacing::start_for_center(target_center, size);
         updates.push((id, new_start));
     }
 
@@ -628,50 +629,17 @@ fn median_neighbor_center(
     id: &str,
     flow_is_horizontal: bool,
 ) -> Option<f64> {
-    let mut neighbors: HashSet<&str> = HashSet::new();
-    let mut has_incoming = false;
-    let mut has_outgoing = false;
-    for edge in &graph.edges {
-        if edge.from == id && edge.to != id {
-            neighbors.insert(edge.to.as_str());
-            has_outgoing = true;
-        } else if edge.to == id && edge.from != id {
-            neighbors.insert(edge.from.as_str());
-            has_incoming = true;
-        }
-    }
-    if neighbors.is_empty() || !has_incoming || !has_outgoing {
+    let has_incoming = graph.edges.iter().any(|e| e.to == id && e.from != id);
+    let has_outgoing = graph.edges.iter().any(|e| e.from == id && e.to != id);
+    if !has_incoming || !has_outgoing {
         return None;
     }
-
-    let mut centers: Vec<f64> = neighbors
-        .into_iter()
-        .filter_map(|neighbor| {
-            let &(col, row) = positions.get(neighbor)?;
-            let start = if flow_is_horizontal { row } else { col };
-            let size = if flow_is_horizontal {
-                node_box_height(graph, neighbor)
-            } else {
-                node_box_width(graph, neighbor)
-            };
-            Some(start as f64 + (size.saturating_sub(1) as f64) / 2.0)
-        })
-        .collect();
-    if centers.is_empty() {
-        return None;
-    }
-
-    centers.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let mid = centers.len() / 2;
-    Some(if centers.len() % 2 == 1 {
-        centers[mid]
-    } else {
-        (centers[mid - 1] + centers[mid]) / 2.0
-    })
+    let ids = spacing::neighbors(graph, id);
+    spacing::median_center(positions, graph, ids, flow_is_horizontal)
 }
 
-/// Extra gap ascii-dag adds between levels. Zero reproduces its pre-0.10
-/// output, which [`sugiyama_layout`] then widens itself.
+/// Extra gap ascii-dag adds between levels. Only its levels are used (see
+/// `spacing::level_offsets`), so it has nothing to add.
 const ASCII_DAG_LEVEL_SPACING: usize = 0;
 /// Gap ascii-dag leaves between neighbouring nodes of one level; 3 is what
 /// it hardcoded before 0.10.
@@ -741,6 +709,7 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     // `graph.edges` — the A* router in lib.rs re-routes them from the final
     // node positions automatically.
     let skip_edges = intra_orthogonal_edges(graph);
+    let mut laid_out = Vec::with_capacity(graph.edges.len());
 
     for edge in &graph.edges {
         // Skip intra-orthogonal edges — they would give ascii-dag a false
@@ -759,6 +728,7 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
             continue;
         };
         adag.add_edge(from, to, edge.label.as_deref());
+        laid_out.push(edge);
     }
 
     // 3. Compute the layout. STANDARD preset — fast enough for
@@ -780,29 +750,49 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     cfg.include_dummy_nodes = true;
     let ir = adag.compute_layout_with_config(&cfg);
 
-    // 4. Translate IR → our LayoutResult, transposing for LR/RL.
-    //    We collect the level-axis coordinate of each node first so
-    //    step 4.5 can apply per-layer offsets to widen the inter-
-    //    layer gap from the 3-cell baseline to our
-    //    `_config.layer_gap` (default 6).
-    let mut raw_positions: Vec<(String, usize, usize, usize)> =
-        Vec::with_capacity(ir.nodes().len()); // (id, col, row, level)
-    let mut max_x = 0usize;
-    let mut max_y = 0usize;
+    // 4. Translate IR → (id, col, row, level), transposing for LR/RL. The
+    //    flow-axis coordinate comes from `spacing::level_offsets`, not from
+    //    the library.
+    let mut placed: HashMap<&str, spacing::Placed> = HashMap::with_capacity(graph.nodes.len());
+    let mut dummies: Vec<usize> = Vec::new();
     for n in ir.nodes() {
-        // Skip dummy nodes — they don't correspond to real graph
-        // nodes and we don't render them.
+        dummies.resize(dummies.len().max(n.level + 1), 0);
+        // Dummy nodes don't correspond to real graph nodes; we only count them.
         if matches!(n.kind, ascii_dag::ir::NodeKind::Dummy) {
+            dummies[n.level] += 1;
             continue;
         }
         let Some(real_id) = usize_to_id.get(&n.id) else {
             continue;
         };
-        let (col, row) = if transpose { (n.y, n.x) } else { (n.x, n.y) };
-        raw_positions.push((real_id.clone(), col, row, n.level));
-        max_x = max_x.max(col);
-        max_y = max_y.max(row);
+        let size = (
+            node_box_width(graph, real_id),
+            node_box_height(graph, real_id),
+        );
+        let (cross_size, flow_size) = if transpose { (size.1, size.0) } else { size };
+        let node = spacing::Placed {
+            level: n.level,
+            cross: n.x,
+            cross_size,
+            flow_size,
+        };
+        placed.insert(real_id.as_str(), node);
     }
+    let offsets = spacing::level_offsets(graph, &placed, &laid_out, &dummies);
+    let mut raw_positions: Vec<(String, usize, usize, usize)> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let at = placed.get(node.id.as_str())?;
+            let flow = offsets[at.level];
+            let (col, row) = if transpose {
+                (flow, at.cross)
+            } else {
+                (at.cross, flow)
+            };
+            Some((node.id.clone(), col, row, at.level))
+        })
+        .collect();
 
     // 4.4. B1 — Terminal-state-marker promotion. State diagrams use
     //      a synthetic `__end__` (or `__end__<scope>`) node for the
@@ -928,8 +918,6 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
             Direction::LeftToRight | Direction::RightToLeft => (col + offset, row),
             Direction::TopToBottom | Direction::BottomToTop => (col, row + offset),
         };
-        max_x = max_x.max(col);
-        max_y = max_y.max(row);
         positions.insert(id, (col, row));
     }
 
@@ -1014,10 +1002,11 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     //      This preserves the layer ordering chosen by ascii-dag while
     //      removing dummy-induced perpendicular offsets from lone visible
     //      nodes like the README dependency graph's `Worker`.
+    spacing::align_loose_nodes(&mut positions, graph);
     smooth_singleton_layers(&mut positions, graph);
 
-    // Recompute max_x / max_y after widening and overrides so step 5's
-    // mirror arithmetic uses the updated extents.
+    // Extents after every pass, for step 5's mirror arithmetic.
+    let (mut max_x, mut max_y) = (0usize, 0usize);
     for (col, row) in positions.values() {
         max_x = max_x.max(*col);
         max_y = max_y.max(*row);
