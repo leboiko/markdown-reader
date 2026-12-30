@@ -1,6 +1,6 @@
 //! Post-routing nudging pass.
 //!
-//! Reads the routes produced by `router::route_all` and makes three targeted
+//! Reads the routes produced by `router::route_all` and makes targeted
 //! post-processing adjustments:
 //!
 //! 1. Merge adjacent horizontal back-edge corridors (Bug 5).
@@ -8,12 +8,19 @@
 //!    is not an endpoint of the edge (Bug 4).
 //! 3. Evict endpoint-halo runs that sit directly against a node corner row/col
 //!    and read as part of the box border.
+//! 4. Uncross isolated pairs of incoming TD routes before label placement.
 //!
 //! The pass operates on finished paths rather than A* costs. That keeps the
 //! router's attach semantics intact and limits change to paths we can inspect
 //! and re-stamp atomically.
 
-use crate::layout::Grid;
+use std::collections::{HashMap, HashSet};
+
+use crate::layout::{
+    Grid,
+    grid::{Attach, DIR_UP},
+};
+use crate::types::{EdgeEndpoint, Graph};
 
 /// Maximum row/col delta between two segments for them to be considered
 /// "adjacent" and candidate for merging.
@@ -1074,9 +1081,222 @@ fn apply_shifts(
     }
 }
 
+type Cell = (usize, usize);
+
+// At a splice the retained prefix enters the common row from above.
+fn bends(path: &[Cell], has_prefix: bool) -> usize {
+    usize::from(has_prefix && path[0].1 == path[1].1)
+        + path
+            .windows(3)
+            .filter(|p| p[0].0 != p[2].0 && p[0].1 != p[2].1)
+            .count()
+}
+
+fn approach(start: Cell, tip: Cell, turn: usize) -> Vec<Cell> {
+    let mut path = vec![start];
+    extend_vertical(&mut path, start.0, start.1, turn);
+    extend_horizontal(&mut path, turn, start.0, tip.0);
+    extend_vertical(&mut path, tip.0, turn, tip.1);
+    path
+}
+
+fn merge_candidates(
+    grid: &Grid,
+    paths: &[Option<Vec<Cell>>],
+    graph: &Graph,
+    back: &[bool],
+) -> Vec<(usize, usize, Cell)> {
+    let mut first = HashMap::new();
+    let mut pairs = Vec::new();
+    let mut tried = vec![false; paths.len()];
+    for (i, route) in paths.iter().enumerate() {
+        let Some(path) = route else { continue };
+        let edge = &graph.edges[i];
+        if path.len() < 3
+            || back[i]
+            || edge.start != EdgeEndpoint::None
+            || edge.end != EdgeEndpoint::Arrow
+        {
+            continue;
+        }
+        for &(x, y) in path {
+            if grid.get(x, y) == '┼'
+                && let Some(j) = first.insert((x, y), i)
+                && graph.edges[j].to == edge.to
+                && graph.edges[j].from != edge.from
+                && !tried[i]
+                && !tried[j]
+            {
+                pairs.push((j, i, (x, y)));
+                tried[i] = true;
+                tried[j] = true;
+            }
+        }
+    }
+    pairs
+}
+
+/// Try at most one partner per edge. Only the two suffixes in the common
+/// approach band are redrawn; routing, source ports, and edge IDs stay fixed.
+/// Run after nudging, before edge styles and label positions are computed.
+pub(crate) fn uncross_merges(
+    grid: &mut Grid,
+    paths: &mut [Option<Vec<Cell>>],
+    graph: &Graph,
+    back: &[bool],
+    ports: &mut [Option<(Attach, Attach)>],
+    tip: char,
+) {
+    let pairs = merge_candidates(grid, paths, graph, back);
+    if pairs.is_empty() {
+        return;
+    }
+
+    // The obstacle layer can be stale after nudging. Count actual path
+    // visits, including back edges and tips, only if we found a candidate.
+    let width = grid.cols();
+    let index = |(x, y): Cell| y * width + x;
+    let mut visits = vec![0u8; width * grid.rows()];
+    for &cell in paths.iter().flatten().flatten() {
+        let n = &mut visits[index(cell)];
+        *n = n.saturating_add(1);
+    }
+    for (i, j, cross) in pairs {
+        let (Some(a), Some(b)) = (&paths[i], &paths[j]) else {
+            continue;
+        };
+        // Compare the actual incoming columns, not the source box centers:
+        // a skip edge may already have gone around an intermediate box.
+        let row = a[0].1.max(b[0].1);
+        let (Some(k), Some(l)) = (
+            a.iter().position(|c| c.1 == row),
+            b.iter().position(|c| c.1 == row),
+        ) else {
+            continue;
+        };
+        let (a, b) = (&a[k..], &b[l..]);
+        let (Some(&u), Some(&v)) = (a.last(), b.last()) else {
+            continue;
+        };
+        let end = u.1;
+        if end != v.1
+            || end < row + 2
+            || cross.1 >= end
+            || u.0 == v.0
+            || a[0].0.cmp(&b[0].0) != v.0.cmp(&u.0)
+        {
+            continue;
+        }
+
+        // A single shared crossing is safe to erase. Never touch a third
+        // path, shared run, or another part of either retained prefix.
+        if !a.contains(&cross)
+            || !b.contains(&cross)
+            || a.iter()
+                .chain(b)
+                .any(|&p| visits[index(p)] != if p == cross { 2 } else { 1 })
+        {
+            continue;
+        }
+        let old: HashSet<_> = a.iter().chain(b).copied().collect();
+        let budget = bends(a, k != 0) + bends(b, l != 0);
+        // Stagger the horizontal legs above the tips. If those rows are
+        // blocked, try one early turn instead. Validate both before writing.
+        for (y, z) in [
+            (end - 2, end - 1),
+            (end - 1, end - 2),
+            (row, end - 1),
+            (end - 1, row),
+        ] {
+            let next_a = approach(a[0], v, y);
+            let next_b = approach(b[0], u, z);
+            if next_a.len() + next_b.len() > a.len() + b.len()
+                || bends(&next_a, k != 0) + bends(&next_b, l != 0) > budget
+                || !path_is_feasible(grid, &next_a)
+                || !path_is_feasible(grid, &next_b)
+            {
+                continue;
+            }
+            let mut fresh = HashSet::new();
+            if !next_a
+                .iter()
+                .chain(&next_b)
+                .all(|&p| fresh.insert(p) && (old.contains(&p) || visits[index(p)] == 0))
+            {
+                continue;
+            }
+            grid.erase_path(a);
+            grid.erase_path(b);
+            for p in old {
+                visits[index(p)] = 0;
+            }
+            for p in fresh {
+                visits[index(p)] = 1;
+            }
+            for (idx, cut, tail, dst) in [(i, k, next_a, v), (j, l, next_b, u)] {
+                if let Some((_, port)) = &mut ports[idx] {
+                    port.col = dst.0;
+                }
+                let path = paths[idx].as_mut().expect("candidate has a routed path");
+                path.truncate(cut);
+                grid.add_dirs(tail[0].0, tail[0].1, DIR_UP);
+                path.extend(
+                    grid.draw_path(tail, tip)
+                        .expect("approach spans at least two rows"),
+                );
+            }
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn td_merge_swaps_only_clear_approaches() {
+        use crate::types::{Direction, Edge};
+        for obstruction in ["clear", "box", "other route", "shared old tail"] {
+            let mut grid = Grid::new(10, 8);
+            let mut graph = Graph::new(Direction::TopToBottom);
+            let mut paths = Vec::new();
+            let mut ports = Vec::new();
+            let mut add = |from, to, path: Vec<Cell>| {
+                graph.edges.push(Edge::new(from, to, None));
+                let at = |(col, row)| Attach { col, row };
+                ports.push(Some((at(path[0]), at(*path.last().unwrap()))));
+                paths.push(grid.draw_path(path, '▾'));
+            };
+            // Two paths cross at (6, 2). Exchanging the tips would leave
+            // a straight run and a short jog except when a third party needs either run.
+            add("A", "C", approach((2, 1), (7, 6), 2));
+            add("B", "C", approach((6, 1), (2, 6), 4));
+            match obstruction {
+                "box" => grid.mark_obstacle(2, 3),
+                "other route" => add("X", "Y", vec![(1, 3), (2, 3), (3, 3)]),
+                "shared old tail" => add("X", "Y", vec![(6, 5), (7, 5), (8, 5)]),
+                _ => (),
+            }
+            let before = (paths.clone(), ports.clone(), grid.to_string());
+            uncross_merges(&mut grid, &mut paths, &graph, &[false; 3], &mut ports, '▾');
+            if obstruction == "clear" {
+                assert_eq!(paths[0], Some((1..=6).map(|y| (2, y)).collect()));
+                assert_eq!(ports[0].unwrap().1.col, 2);
+                assert_eq!(ports[1].unwrap().1.col, 7);
+                assert_eq!(grid.get(2, 6), '▾');
+                assert_eq!(grid.get(7, 6), '▾');
+                for y in 1..6 {
+                    assert_eq!(grid.get(2, y), '│');
+                }
+                assert_eq!(grid.get(6, 2), '│');
+                assert_eq!(grid.get(4, 2), ' ');
+                assert_eq!(grid.get(4, 4), ' ');
+            } else {
+                assert_eq!((paths, ports, grid.to_string()), before, "{obstruction}");
+            }
+        }
+    }
 
     fn make_path(cells: &[(usize, usize)]) -> Vec<(usize, usize)> {
         cells.to_vec()
