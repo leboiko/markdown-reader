@@ -236,10 +236,62 @@ fn native_layout_is_deterministic_on_random_flowcharts() {
     );
 }
 
-// The two tests below could not fail before this file existed: the default
-// backend already ordered these cases. They are here so a dependency upgrade
-// or a change to the Sugiyama post-passes cannot introduce the same leak
-// unnoticed.
+/// Random flowcharts with one or two subgraphs, some of them nested: the
+/// shapes `ascii-dag` 0.9.1 varied on.
+fn random_subgraph_flowchart(rng: &mut Lcg) -> String {
+    let direction = ["TD", "LR", "RL", "BT"][rng.below(4) as usize];
+    let nodes = 4 + rng.below(4);
+    let mut source = format!("flowchart {direction}\n");
+    let split = 1 + rng.below(nodes - 2);
+    let nested = rng.below(3) == 0;
+    source.push_str("subgraph S\n");
+    for member in 0..split {
+        source.push_str(&format!("N{member}\n"));
+    }
+    if !nested {
+        source.push_str("end\n");
+    }
+    if rng.below(2) == 0 {
+        source.push_str(&format!("subgraph T\nN{split}\nend\n"));
+    }
+    if nested {
+        source.push_str("end\n");
+    }
+    for _ in 0..nodes + rng.below(3) {
+        let (from, to) = (rng.below(nodes), rng.below(nodes));
+        if from != to {
+            source.push_str(&format!("N{from} --> N{to}\n"));
+        }
+    }
+    source
+}
+
+/// On `ascii-dag` 0.9.1 about one input in ten from this shape varied.
+#[test]
+fn default_layout_is_deterministic_on_random_subgraph_flowcharts() {
+    const GRAPHS: usize = 200;
+    const RENDERS: usize = 8;
+    let mut rng = Lcg(0x11_00_01);
+    let mut varying = Vec::new();
+    for _ in 0..GRAPHS {
+        let source = random_subgraph_flowchart(&mut rng);
+        let render = || render_with_options(&source, &RenderOptions::default());
+        let first = render().expect("source renders");
+        if (1..RENDERS).any(|_| render().expect("source renders") != first) {
+            varying.push(source);
+        }
+    }
+    assert!(
+        varying.is_empty(),
+        "{} of {GRAPHS} inputs rendered more than one way; the first:\n{}",
+        varying.len(),
+        varying[0]
+    );
+}
+
+// The default backend already ordered the next two cases before this file
+// existed. They are here so a dependency upgrade or a change to the Sugiyama
+// post-passes cannot introduce the same leak unnoticed.
 
 #[test]
 fn default_layout_orders_sideways_subgraph_members_the_same_every_time() {
@@ -254,11 +306,9 @@ fn default_layout_orders_long_edges_the_same_every_time() {
     assert_deterministic(TWO_LONG_EDGES, LayoutBackend::Sugiyama);
 }
 
-/// Fails on `ascii-dag` 0.9.1, which orders tied subgraph blocks by hash-map
-/// iteration order. Fixed upstream in 0.10.1; see
-/// `docs/issues/layout-determinism.md` for why the upgrade is separate work.
+/// `ascii-dag` before 0.10.1 ordered tied subgraph blocks by hash-map
+/// iteration order.
 #[test]
-#[ignore = "needs ascii-dag >= 0.10.1 (docs/issues/layout-determinism.md)"]
 fn default_layout_is_deterministic_around_a_subgraph() {
     assert_deterministic(SUBGRAPH_BLOCK_TIED_WITH_A_NODE, LayoutBackend::Sugiyama);
 }

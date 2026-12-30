@@ -13,6 +13,20 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   Markdown-string emphasis. Plain output omits markup; colored output preserves
   bold and italic alongside foreground/background colors (#69).
 
+### Changed
+
+- The default layout backend now uses `ascii-dag` 0.11.0 (was 0.9.1).
+  Diagrams without subgraphs are drawn as before (2,000 of 2,000 random
+  flowcharts render identically). Diagrams with subgraphs can change: blocks
+  and the nodes around them can sit a few cells elsewhere. In 2,000 random
+  flowcharts with subgraphs, none drew one node on top of another (78 did on
+  0.9.1) and far fewer drew a node inside a subgraph it does not belong to
+  (153, was 1,145). The cost is more line crossings in dense ones (878 have
+  more `┼` than before, 456 fewer), most of them edges crossing a subgraph
+  border to reach a node that is now outside it. In the test corpus one
+  diagram is slightly worse (`subgraphs_tb`: an edge enters a subgraph
+  through its side wall).
+
 ### Fixed
 
 - The native layout (`LayoutBackend::Native`, `--native`) now renders one
@@ -21,18 +35,14 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   members that no edge orders in a subgraph whose direction is perpendicular
   to its parent's. Both backends now share one topological sort for such
   members, and it ignores self-edges.
-
-### Known limitations
-
-- With the default layout, a diagram laid out with subgraphs (a flowchart subgraph, a state diagram's composite state, an architecture group)
-  can still come out differently from one render to the next, when a subgraph
-  block and another node tie for position in a layer. On random inputs, 8
-  renders each, 7 to 10% of flowcharts with subgraphs and 14 to 29% of state
-  diagrams with composite states varied; none of the repository's fixtures
-  does. Flowcharts and state diagrams can avoid it with `--native`
-  (`LayoutBackend::Native`); architecture diagrams always use the default
-  layout. The cause is in `ascii-dag` 0.9.1 and is fixed in 0.10.1; see
-  `docs/issues/layout-determinism.md`.
+- The default layout now also renders a diagram with subgraphs (flowchart
+  subgraphs, composite states, architecture groups) the same way every time.
+  `ascii-dag` 0.9.1 ordered tied subgraph blocks by hash-map iteration order.
+- Right-to-left and bottom-to-top diagrams no longer lose a small node next
+  to a much wider or taller one: `graph RL` with `A-->B[a very long label
+  here]` drew `B` over `A`.
+- Deeply nested subgraphs no longer slow rendering down with the square of
+  the nesting depth in `Graph::find_subgraph`.
 
 ## 0.58.0 — 2026-11-05 — Parser safety and activation notes
 

@@ -5,9 +5,7 @@
 //! Intended for use in terminals, SSH sessions, CI logs, and any context where
 //! a visual diagram is useful but image rendering is unavailable.  The output
 //! is structured and, for one input, always the same, making it suitable for
-//! LLM agents that need to read and reason about diagrams. (One exception:
-//! with the default layout a diagram with subgraphs can render in more than
-//! one arrangement; [`layout::LayoutBackend::Native`] does not.)
+//! LLM agents that need to read and reason about diagrams.
 //!
 //! ## ASCII mode
 //!

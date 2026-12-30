@@ -4915,14 +4915,16 @@ if_state --> False: !condition";
         let lines: Vec<&str> = out.lines().collect();
 
         // Bottom border row of the subgraph: contains both `╰` and `╯`
-        // (rounded BL and BR corners) AND nothing alphanumeric (so we
-        // don't pick up some other line containing curly chars).
+        // (rounded BL and BR corners) with nothing alphanumeric BETWEEN them
+        // (so we don't pick up a box with a label inside). An edge label may
+        // share the row, outside the border.
         let br_line = lines
             .iter()
             .find(|l| {
-                l.contains('\u{2570}')
-                    && l.contains('\u{256F}')
-                    && !l.chars().any(|c| c.is_alphanumeric())
+                let span = l
+                    .split_once('\u{2570}')
+                    .and_then(|(_, rest)| rest.split_once('\u{256F}'));
+                span.is_some_and(|(inside, _)| !inside.chars().any(char::is_alphanumeric))
             })
             .expect("subgraph bottom-border row missing");
 

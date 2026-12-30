@@ -171,14 +171,13 @@ feature from CHANGELOG follow-ups.)_
 - **Floating notes (`note "text" as N1`)** — Mermaid's no-anchor form.
   Rendering is ill-specified upstream; defer until someone files a real
   use case.
-- **Upgrade `ascii-dag` to 0.10.1 or later** — fixes subgraph layouts that
-  differ between renders of one source; then un-ignore
-  `default_layout_is_deterministic_around_a_subgraph`. Needs an API migration
-  and a review of every changed layout: `docs/issues/layout-determinism.md`.
-- **Sugiyama sub-phase 4b** — When upstream `ascii-dag` adds proper
-  `level_spacing` / `node_spacing` config support, remove our
-  `extra_per_layer` post-pass and let ascii-dag control spacing
-  directly. Tracked against the upstream crate.
+- **Sugiyama sub-phase 4b** — `ascii-dag` honours `level_spacing` /
+  `node_spacing` since 0.10. We pin `node_spacing` to the value it hardcoded
+  before, place levels ourselves (`corrections::level_offsets`, a port of
+  0.9's spacing) and apply our own gaps in the `extra_per_layer` post-pass.
+  Letting ascii-dag control level spacing was measured and rejected for now
+  (69 snapshot files change and PR #82's arrow tails lose their room; see
+  `docs/issues/layout-determinism.md`).
 - **Sugiyama sub-phase 6** — Per-edge effective-direction tracking for
   parallel-edge widening inside orthogonal-override subgraphs; also
   fixes long edge-label placement when A→B runs through a tight
