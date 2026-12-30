@@ -17,7 +17,7 @@
 //! ## Coverage
 //!
 //! - Nodes with shape-aware widths/heights (we pass our own
-//!   `node_box_width` / `node_box_height` via `add_node_with_size`).
+//!   `node_box_width` / `node_box_height` as the size of a `CustomNode`).
 //! - Forward edges with optional labels.
 //! - Direction LR/RL/TD/BT (LR/RL is the transposed case).
 //! - **Subgraph clusters** — wired via ascii-dag's native
@@ -508,9 +508,8 @@ fn apply_parallel_edge_widening(
 ///   5. Applying per-subgraph direction overrides (DFS post-order).
 ///   6. For RL/BT, mirroring the transposed axis.
 ///
-/// The `LayoutConfig`'s `node_gap` / `layer_gap` are passed
-/// through ascii-dag's spacing controls so behaviour matches
-/// our native pipeline.
+/// ascii-dag runs on a fixed spacing baseline; the `LayoutConfig` gaps
+/// are applied by the post-passes, not passed to the library.
 /// Recursive helper for Bug 1 layer-width post-pass: walk the subgraph
 /// tree and accumulate `parallel_label_extra` per ascii-dag layer.
 ///
@@ -784,7 +783,7 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     // 4. Translate IR → our LayoutResult, transposing for LR/RL.
     //    We collect the level-axis coordinate of each node first so
     //    step 4.5 can apply per-layer offsets to widen the inter-
-    //    layer gap from ascii-dag's hardcoded 3 cells to our
+    //    layer gap from the 3-cell baseline to our
     //    `_config.layer_gap` (default 6).
     let mut raw_positions: Vec<(String, usize, usize, usize)> =
         Vec::with_capacity(ir.nodes().len()); // (id, col, row, level)
@@ -829,9 +828,8 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     //      Within-layer (perpendicular axis) coordinate is shifted
     //      to clear the lowest existing max-level box so the
     //      promoted marker does not overlap. Multi-`__end__` fixtures
-    //      slot consecutively, in declaration order. (The IR's own order
-    //      follows within-level position, which ascii-dag 0.9.1 can vary
-    //      between runs for diagrams with subgraphs.)
+    //      slot consecutively, in declaration order (the IR's own order
+    //      follows within-level position).
     {
         let max_level = raw_positions
             .iter()
@@ -908,7 +906,7 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     }
 
     // 4.5. Apply per-layer offset along the flow axis to expand
-    //      ascii-dag's hardcoded 3-cell inter-layer spacing to our
+    //      the 3-cell inter-layer baseline to our
     //      `_config.layer_gap`. For LR/RL the flow axis is `col`;
     //      for TB/BT it's `row`. Without this, edge-routing chrome
     //      from our renderer collides with the tight gaps and we

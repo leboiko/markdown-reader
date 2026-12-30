@@ -100,9 +100,6 @@ pub enum LayoutBackend {
     /// `ascii-dag`-backed Sugiyama layout — proper crossing minimisation,
     /// dummy node insertion, and Brandes-Köpf coordinate assignment.
     /// **This is the default since 0.17.0.**
-    ///
-    /// With `ascii-dag` 0.9.1 a diagram with subgraphs can come out in more
-    /// than one arrangement from the same source; [`Self::Native`] cannot.
     Sugiyama,
     /// Native in-house layered layout.
     Native,
