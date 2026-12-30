@@ -1,0 +1,17 @@
+---
+source: crates/mermaid-text/src/layout/sugiyama.rs
+assertion_line: 1783
+expression: out
+---
+ ╭─Supervisor───────────╮                        ┌──────────┐
+ │                      │                       ▸│ Watchdog │
+ │ ┌─────────┐          │                       │└──────────┘
+ │ │ Factory │◂         │                       │
+ │ └─────────┘│         │      ┌───────────┐    │
+ │      │creates        │     ▸│ Heartbeat │────┘
+ │      │     │panics   │     │└───────────┘
+ │ ┌────▾───┐ │   beat  │     │
+ │ │ Worker ├┘┴─────────┼─────┘
+ │ └────────┘           │
+ │                      │
+ ╰──────────────────────╯

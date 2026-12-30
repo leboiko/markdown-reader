@@ -671,6 +671,13 @@ fn median_neighbor_center(
     })
 }
 
+/// Extra gap ascii-dag adds between levels. Zero reproduces its pre-0.10
+/// output, which [`sugiyama_layout`] then widens itself.
+const ASCII_DAG_LEVEL_SPACING: usize = 0;
+/// Gap ascii-dag leaves between neighbouring nodes of one level; 3 is what
+/// it hardcoded before 0.10.
+const ASCII_DAG_NODE_SPACING: usize = 3;
+
 pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     if graph.nodes.is_empty() {
         return LayoutResult::default();
@@ -759,13 +766,14 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
     //    interactive use and produces near-optimal crossings on
     //    the diagrams we care about.
     //
-    //    Note: ascii-dag's `level_spacing` and `node_spacing` config
-    //    fields are vestigial in 0.9.1 (line 157 of heap.rs hardcodes
-    //    `+3` regardless). We pass our config values for
-    //    forward-compat but apply our own spacing in step 4.5 below.
+    //    Spacing stays at the values ascii-dag hardcoded before 0.10 (no
+    //    extra gap between levels, 3 cells between nodes in a level): our
+    //    own gaps are applied on top of that baseline in step 4.5, and the
+    //    post-passes are tuned to it. Since 0.10 the config fields are
+    //    honoured, so passing our gaps here as well would apply them twice.
     let mut cfg = ALayoutConfig::standard();
-    cfg.level_spacing = _config.layer_gap;
-    cfg.node_spacing = _config.node_gap;
+    cfg.level_spacing = ASCII_DAG_LEVEL_SPACING;
+    cfg.node_spacing = ASCII_DAG_NODE_SPACING;
     // Dummy nodes carry the `level` field used in step 4.5 to compute
     // per-layer spacing offsets. Real nodes' `level` values are sufficient
     // for this but enabling dummies gives ascii-dag the full IR it needs
