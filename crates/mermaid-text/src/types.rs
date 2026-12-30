@@ -723,23 +723,11 @@ impl Graph {
     /// assert!(graph.find_subgraph("Missing").is_none());
     /// ```
     pub fn find_subgraph(&self, id: &str) -> Option<&Subgraph> {
-        fn search<'a>(sgs: &'a [Subgraph], all: &'a [Subgraph], id: &str) -> Option<&'a Subgraph> {
-            for sg in sgs {
-                if sg.id == id {
-                    return Some(sg);
-                }
-                // Search in nested subgraphs by looking up their IDs.
-                for child_id in &sg.subgraph_ids {
-                    if let Some(found) = all.iter().find(|s| &s.id == child_id)
-                        && let Some(result) = search(std::slice::from_ref(found), all, id)
-                    {
-                        return Some(result);
-                    }
-                }
-            }
-            None
-        }
-        search(&self.subgraphs, &self.subgraphs, id)
+        // `subgraphs` lists every subgraph, nested ones included (children
+        // are named by ID in `subgraph_ids`), so one pass finds any of them.
+        // Walking down from each top-level entry found the same element,
+        // at a cost that grew with the square of the nesting depth.
+        self.subgraphs.iter().find(|sg| sg.id == id)
     }
 
     /// Collect all node IDs that belong to `sg` or any of its nested subgraphs.
