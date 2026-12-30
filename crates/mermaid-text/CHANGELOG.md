@@ -19,7 +19,9 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   diagrams are drawn differently, nearly all of them diagrams with subgraphs:
   blocks and the nodes around them can sit a few cells elsewhere, and dense
   ones can have more line crossings. In 2,000 random flowcharts with
-  subgraphs none drew one node on top of another (78 did on 0.9.1). Without
+  subgraphs none drew one node on top of another (78 did on 0.9.1). In the
+  test corpus one diagram is slightly worse (`subgraphs_tb`: an edge enters a
+  subgraph through its side wall). Without
   subgraphs, 1,939 of 2,000 render identically; the others differ in size by
   at most 2 columns and 1 row.
 

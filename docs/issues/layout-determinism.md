@@ -59,7 +59,7 @@ Without the first correction every diagram with a label or a long edge moves. It
 
 ### Layouts that still differ (17 snapshot files, all with subgraphs)
 
-Classes: A better, B equivalent, C worse (none).
+Classes: A better, B equivalent, C worse (one, mild: Subgraphs TB).
 
 | Diagram (files) | Class | Difference |
 |---|---|---|
@@ -67,12 +67,24 @@ Classes: A better, B equivalent, C worse (none).
 | Supervisor (unit, 2 snapshots, corpus x2) | B | The `beat` edge leaves `Worker` straight, one row higher |
 | Edge crosses subgraph (snapshot, corpus x2) | B | One column narrower between `Services` and `Infra` |
 | Wrapped edge label (snapshot, corpus x2) | B | Two fewer blank rows between the two parts |
-| Subgraphs TB (corpus x2) | B | `Backend` sits 2 cells off its old centring; one of its two edges enters through the side border instead of the title row |
+| Subgraphs TB (corpus x2) | C, mild | The diagram is flush left (39 columns, was 47) and `Backend` is centred under its two sources, but `SW --> API` now takes two bends and enters the block through its side wall, with a `┼` on the border. See "A router tie" below |
 
 Two assertion tests needed their lookup tightened, with the same bound:
 
 - `edges_are_spatially_routed_not_text_summary` compared glyph counts with a render of the same diagram without the edge, which 0.9.1 drew with `Alpha` and `Beta` overlapping. It now requires the edge in every row between the two boxes. The render with the edge is unchanged.
 - `subgraph_bottom_border_has_at_most_one_junction_glyph` skipped the border row because an edge label now shares it, outside the box.
+
+### A router tie that the new positions exposed (not fixed here)
+
+The side-wall entry in `subgraphs_tb` is the router's doing, not the layout's. The path search (`Grid::route_edge_with_inner_cost`) keeps one cost per cell and starts every horizontal-first route facing Right, so a first move to the Left pays a corner. At the cell above the target that ties the one-bend route with the two-bend detour, and whichever is found first wins. On 0.9.1's positions the same tie happened to fall the other way.
+
+Tried and reverted: starting a horizontal-first route facing its target's side. It fixes `subgraphs_tb` and makes five more fixtures symmetric (`diamond_branches`, `fork_in_tb`, `back_edge_td_cycle`, `multiline_label`, `b7_tb_sibling_subgraph`), but it is a router change far wider than this upgrade: of 2,000 random flowcharts without subgraphs, 947 render differently (61 without it), and `┼` glyphs go from 2,900 to 2,971 (219 diagrams with more, 152 with fewer); with subgraphs, from 7,647 to 7,779. The same rule for vertical-first routes also cost a crossing in `edge_crosses_subgraph_boundary` (8 to 9). A fix belongs in a router change with its own ceiling, where the search keeps a cost per cell and direction.
+
+### Tried and rejected: the library's own level spacing
+
+Dropping `level_offsets` and using the library's flow coordinate would remove about 100 lines. Measured: 69 snapshot files change, and most diagrams get 2 to 8 columns narrower, because unlabelled levels in a diagram with labels shrink from 6 columns to 4. Rejected because that gap is what the horizontal arrow tails of PR #82 turn in: with it, #82's `compact_fan_in_keeps_arrow_strokes_and_long_label_clear_of_its_line` fails (4 arrows with a stroke, 5 expected) and so does its crossing-guard test. The roadmap entry "Sugiyama sub-phase 4b" stays open for doing this deliberately, with the gaps retuned.
+
+This branch and PR #82's head (`e467e0c`) were merged locally: 1,235 crate tests pass and no snapshot is pending, so the two can merge in either order.
 
 ### Measured on random graphs
 
@@ -81,12 +93,12 @@ Two assertion tests needed their lookup tightened, with the same bound:
 | | 0.9.1 | 0.11.0 |
 |---|---|---|
 | Without subgraphs: identical renders | | 1,939 of 2,000 |
-| With subgraphs: identical renders | | 155 of 2,000 |
+| With subgraphs: identical renders | | 156 of 2,000 |
 | With subgraphs: node on top of another node | 78 | 0 |
 | With subgraphs: outside node within a subgraph's members' bounds | 937 | 562 |
-| With subgraphs: total `┼` glyphs | 6,870 | 7,647 |
-| With subgraphs: total columns | 72,721 | 72,189 |
-| With subgraphs: total rows | 52,435 | 52,586 |
+| With subgraphs: total `┼` glyphs | 6,848 | 7,647 |
+| With subgraphs: total columns | 72,656 | 72,189 |
+| With subgraphs: total rows | 52,400 | 52,586 |
 
 0.9.1 figures vary a little between runs because its output does.
 
@@ -94,5 +106,5 @@ Two assertion tests needed their lookup tightened, with the same bound:
 
 ### Still imperfect
 
-- **More crossings in dense subgraph diagrams.** 733 of 2,000 have more `┼` glyphs than before and 502 have fewer. This comes from the library's placement: without the two alignment passes the total is higher still (7,870).
+- **More crossings in dense subgraph diagrams.** 728 of 2,000 have more `┼` glyphs than before and 502 have fewer. This comes from the library's placement: without the two alignment passes the total is higher still (7,870).
 - **Outside nodes inside a subgraph's bounds.** Most come from the library. The alignment passes add 24 cases and remove 13: they never move a node into a block themselves, but the older `smooth_singleton_layers` has no subgraph guard and reads the moved positions. Guarding it is the next thing to try.
