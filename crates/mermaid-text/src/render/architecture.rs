@@ -119,10 +119,10 @@ fn arch_edge_to_flowchart_edge(edge: &ArchEdge) -> Edge {
 /// when the output would exceed `max_width`.
 fn render_flowchart_graph(graph: &Graph, max_width: Option<usize>) -> String {
     // Tighter default for architecture-beta: no label clearance needed.
-    // The Sugiyama backend has a hardcoded 3-cell baseline gap; layer_gap only
-    // adds extra beyond that. Setting layer_gap=2 (below the baseline) means
-    // no extra spacing is added — we get the minimum 3-cell gap rather than the
-    // default 6 cells. node_gap=1 reduces horizontal sibling spacing slightly.
+    // The Sugiyama backend only adds `layer_gap - 3` cells to each level, so
+    // layer_gap=2 adds nothing: levels keep the smallest gap the backend
+    // leaves, not the wider default. node_gap=1 reduces horizontal sibling
+    // spacing slightly.
     let default_cfg = LayoutConfig::with_gaps(2, 1);
     let result = layout_and_render(graph, &default_cfg);
 
@@ -324,8 +324,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {label} row in:\n{out}"))
         };
         // A box is three rows, so the label row +2 is the first row clear of it.
-        let gap = &lines[row_of("Alpha") + 2..row_of("Beta") - 1];
-        assert!(!gap.is_empty(), "Alpha must sit above Beta:\n{out}");
+        let (after_alpha, before_beta) = (row_of("Alpha") + 2, row_of("Beta") - 1);
+        assert!(
+            after_alpha < before_beta,
+            "Alpha must sit above Beta:\n{out}"
+        );
+        let gap = &lines[after_alpha..before_beta];
         assert!(
             gap.iter().all(|line| {
                 let inside = line.trim().trim_matches('│');

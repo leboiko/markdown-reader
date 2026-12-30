@@ -51,7 +51,7 @@
 //!   the override). Accepted v1 limitation; see `apply_direction_overrides`
 //!   doc for the tradeoff note.
 
-mod spacing;
+mod corrections;
 
 use std::collections::{HashMap, HashSet};
 
@@ -588,14 +588,14 @@ fn smooth_singleton_layers(positions: &mut HashMap<String, (usize, usize)>, grap
         } else {
             node_box_width(graph, id)
         };
-        let new_start = spacing::start_for_center(target_center, size);
+        let new_start = corrections::start_for_center(target_center, size);
         updates.push((id, new_start));
     }
 
     // One at a time: a move that would leave a node on a subgraph it is not
     // in is dropped, and each move can change where the subgraphs are.
     for (id, new_start) in updates {
-        spacing::move_across(positions, graph, &[(id, new_start)]);
+        corrections::move_across(positions, graph, &[(id, new_start)]);
     }
 }
 
@@ -609,8 +609,8 @@ fn median_neighbor_center(
     if !has_incoming || !has_outgoing {
         return None;
     }
-    let ids = spacing::neighbors(graph, id);
-    spacing::median_center(positions, graph, ids)
+    let ids = corrections::neighbors(graph, id);
+    corrections::median_center(positions, graph, ids)
 }
 
 /// Gap ascii-dag leaves between neighbouring nodes of one level; 3 is what
@@ -628,12 +628,12 @@ const ASCII_DAG_NODE_SPACING: usize = 3;
 ///      `node_box_width` / `node_box_height` per node.
 ///   2. Calling `compute_layout()` to get the IR.
 ///   3. Taking each node's level and cross-axis position from the IR and
-///      its flow-axis position from `spacing::level_offsets`, transposed
+///      its flow-axis position from `corrections::level_offsets`, transposed
 ///      for LR/RL.
 ///   4. Applying per-layer gap expansion (`layer_gap − 3` extra cells per
 ///      level) and parallel-edge widening.
 ///   5. Applying per-subgraph direction overrides (DFS post-order).
-///   6. Aligning nodes across the flow (`spacing::align`).
+///   6. Aligning nodes across the flow (`corrections::align`).
 ///   7. For RL/BT, mirroring the transposed axis.
 ///
 /// The `LayoutConfig` gaps are applied by the post-passes, not passed to
@@ -747,9 +747,9 @@ fn layout(graph: &Graph, _config: &LayoutConfig, align: bool) -> LayoutResult {
     let ir = adag.compute_layout_with_config(&cfg);
 
     // 4. Translate IR → (id, col, row, level), transposing for LR/RL. The
-    //    flow-axis coordinate comes from `spacing::level_offsets`, not from
+    //    flow-axis coordinate comes from `corrections::level_offsets`, not from
     //    the library.
-    let mut placed: HashMap<&str, spacing::Placed> = HashMap::with_capacity(graph.nodes.len());
+    let mut placed: HashMap<&str, corrections::Placed> = HashMap::with_capacity(graph.nodes.len());
     let mut dummies: Vec<usize> = Vec::new();
     for n in ir.nodes() {
         dummies.resize(dummies.len().max(n.level + 1), 0);
@@ -766,7 +766,7 @@ fn layout(graph: &Graph, _config: &LayoutConfig, align: bool) -> LayoutResult {
             node_box_height(graph, real_id),
         );
         let (cross_size, flow_size) = if transpose { (size.1, size.0) } else { size };
-        let node = spacing::Placed {
+        let node = corrections::Placed {
             level: n.level,
             cross: n.x,
             cross_size,
@@ -774,7 +774,7 @@ fn layout(graph: &Graph, _config: &LayoutConfig, align: bool) -> LayoutResult {
         };
         placed.insert(real_id.as_str(), node);
     }
-    let offsets = spacing::level_offsets(graph, &placed, &laid_out, &dummies);
+    let offsets = corrections::level_offsets(graph, &placed, &laid_out, &dummies);
     let mut raw_positions: Vec<(String, usize, usize, usize)> = graph
         .nodes
         .iter()
@@ -892,7 +892,7 @@ fn layout(graph: &Graph, _config: &LayoutConfig, align: bool) -> LayoutResult {
     }
 
     // 4.5. Widen every level along the flow axis by `layer_gap - 3`
-    //      cells, on top of what `spacing::level_offsets` leaves (2 cells,
+    //      cells, on top of what `corrections::level_offsets` leaves (2 cells,
     //      4 in a diagram with labels, plus routing and border rows). The
     //      3 is what the gaps were tuned against, not a gap that exists
     //      anywhere. For LR/RL the flow axis is `col`;
@@ -1003,7 +1003,7 @@ fn layout(graph: &Graph, _config: &LayoutConfig, align: bool) -> LayoutResult {
     //      put entered subgraphs under their sources. None of it changes
     //      the layer ordering chosen by ascii-dag.
     if align {
-        spacing::align(&mut positions, graph);
+        corrections::align(&mut positions, graph);
     }
 
     // 5. Mirror the flow axis for RL / BT. Each box is mirrored as a whole

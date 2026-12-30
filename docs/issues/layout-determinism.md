@@ -47,7 +47,7 @@ Swapping that one `HashMap` for a `BTreeMap` in a scratch copy of the library to
 
 **API.** `add_node_with_size` became `add_node(id, CustomNode { painter: None, .. })`, and `NodeKind` is read from `ascii_dag::ir`. `level_spacing`/`node_spacing` are honoured since 0.10, so they are pinned to the values 0.9 hardcoded (0 and 3); our own gaps stay in step 4.5 of `sugiyama_layout`.
 
-**Corrections**, in `layout/sugiyama/spacing.rs`:
+**Corrections**, in `layout/sugiyama/corrections.rs`:
 
 | Change in the library | What it did to us | Correction |
 |---|---|---|
