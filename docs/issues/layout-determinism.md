@@ -1,6 +1,6 @@
 # Layouts that differ between renders of the same source
 
-Found while reviewing PR #82: comparing master against the PR on random graphs, some inputs with subgraphs produced a different diagram on each run. For some inputs one of the arrangements is also wrong: two nodes overlap (one input showed that arrangement in 23 of 40 runs). Three causes, all the same kind: a layout decision that depends on `HashMap`/`HashSet` iteration order, which Rust seeds differently for every map.
+Found while reviewing PR #82: comparing master against the PR on random graphs, some inputs with subgraphs produced a different diagram on each run. For some inputs one of the arrangements is also wrong: two nodes overlap (one input showed that arrangement in 23 of 40 runs). Three causes, all the same kind: a layout decision that depends on `HashMap`/`HashSet` iteration order, which Rust seeds differently for every map. All three are fixed; the third by upgrading `ascii-dag` to 0.11.0.
 
 ## Evidence
 
@@ -35,24 +35,64 @@ Cause 3 reaches every diagram that registers subgraphs with the library: flowcha
 
 Swapping that one `HashMap` for a `BTreeMap` in a scratch copy of the library took the same 2,000 inputs to 0, so cause 3 is the only source left on the default backend.
 
-Workaround until the upgrade: `--native` / `LayoutBackend::Native` for flowcharts and state diagrams. Architecture diagrams always use the default backend and have none.
-
 ## Causes
 
 1. **Native backend, long edges** (`layout/layered.rs`, `augment_long_edges`). The stand-in nodes for long edges were returned in a `HashSet` and appended to their layers in iteration order. That order breaks barycenter ties. **Fixed:** they are returned in creation order.
 2. **Native backend, subgraph whose direction is perpendicular to its parent's** (`layout/layered.rs`, `order_buckets_inner`). The topological sort of the members started from a queue filled by iterating a `HashMap`. **Fixed:** both backends now call one sort, `layout::subgraph::topo_sort_acyclic_members`, which seeds its queue in member order and ignores self-edges. The Sugiyama post-pass that promotes `__end__` markers also takes them in declaration order now, not in the library's node order.
-3. **Default backend, a subgraph block tied with another block in a layer** (`ascii-dag` 0.9.1, `algorithms/sugiyama/subgraph.rs`). Each layer is partitioned into per-subgraph blocks held in a `HashMap`, the blocks are sorted by average position, and blocks with equal averages keep hash order. **Not fixed here**, see below.
+3. **Default backend, a subgraph block tied with another block in a layer** (`ascii-dag` 0.9.1, `algorithms/sugiyama/subgraph.rs`). Each layer is partitioned into per-subgraph blocks held in a `HashMap`, the blocks are sorted by average position, and blocks with equal averages keep hash order. **Fixed** by the upgrade to 0.11.0, see below.
 
-## Why cause 3 is not fixed in this change
+## The upgrade to `ascii-dag` 0.11.0
 
-`ascii-dag` fixed it in 0.10.1 ("Layout is deterministic across processes"). Tried against our suite:
+`ascii-dag` fixed cause 3 in 0.10.1. A `[patch]` of 0.9.1 was not an option (patches do not reach users of a published crate), and 0.10 changed layouts broadly, so the upgrade came with corrections.
 
-| Attempt | Result |
-|---|---|
-| 0.9.1 without its `std` feature (it then uses ordered maps) | does not compile: the crate references `std::collections::HashSet` unconditionally |
-| 0.10.0, 0.10.1, 0.10.3 | compile with a deprecation warning; 64 of 1,141 crate tests fail, because 0.10.0 changed layouts broadly |
-| 0.11.0 | does not compile: `add_node_with_size` is removed and `NodeKind` moved |
+**API.** `add_node_with_size` became `add_node(id, CustomNode { painter: None, .. })`, and `NodeKind` is read from `ascii_dag::ir`. `level_spacing`/`node_spacing` are honoured since 0.10, so they are pinned to the values 0.9 hardcoded (0 and 3); our own gaps stay in step 4.5 of `sugiyama_layout`.
 
-A `[patch]` of 0.9.1 is not an option, because `mermaid-text` is published and patches do not reach its users. When upgrading, check the overlapping-node arrangement mentioned at the top: the upgrade makes the arrangement fixed, which is not the same as making it the right one.
+**Corrections**, in `layout/sugiyama/spacing.rs`:
 
-So the fix for cause 3 is the upgrade itself: an API migration plus a review of every changed layout, which needs its own scope ceiling. Until then `default_layout_is_deterministic_around_a_subgraph` stays `#[ignore]`d with this file as its reason; remove the attribute when the dependency is at 0.10.1 or later.
+| Change in the library | What it did to us | Correction |
+|---|---|---|
+| Label and routing rows are budgeted per level, not for the whole graph | 81 snapshot files differed, mostly by a column or two | `level_offsets` computes the flow-axis start of every level as 0.9 did; the library's flow coordinate is not used |
+| Blocks and loose nodes are compacted to the leading edge | Chains leaving a subgraph became staircases | `align_loose_nodes` lines lone outside nodes up with their neighbours, outwards from subgraph members |
+| Same | A subgraph below another was no longer centred under it | `align_entered_subgraphs` shifts a block that edges only enter, when nothing else is level with it and it is not already under its sources |
+
+Without the first correction every diagram with a label or a long edge moves. It is a copy of library logic that we now own.
+
+### Layouts that still differ (17 snapshot files, all with subgraphs)
+
+Classes: A better, B equivalent, C worse (none).
+
+| Diagram (files) | Class | Difference |
+|---|---|---|
+| Perpendicular subgraph (unit, snapshot, corpus x2) | A | 0.9.1 drew box `A` over the subgraph title; `A --> Sub` now sits below the block |
+| Supervisor (unit, 2 snapshots, corpus x2) | B | The `beat` edge leaves `Worker` straight, one row higher |
+| Edge crosses subgraph (snapshot, corpus x2) | B | One column narrower between `Services` and `Infra` |
+| Wrapped edge label (snapshot, corpus x2) | B | Two fewer blank rows between the two parts |
+| Subgraphs TB (corpus x2) | B | `Backend` sits 2 cells off its old centring; one of its two edges enters through the side border instead of the title row |
+
+Two assertion tests needed their lookup tightened, with the same bound:
+
+- `edges_are_spatially_routed_not_text_summary` compared glyph counts with a render of the same diagram without the edge, which 0.9.1 drew with `Alpha` and `Beta` overlapping. It now requires the edge in every row between the two boxes. The render with the edge is unchanged.
+- `subgraph_bottom_border_has_at_most_one_junction_glyph` skipped the border row because an edge label now shares it, outside the box.
+
+### Measured on random graphs
+
+2,000 flowcharts each, 4 to 8 nodes, 0.9.1 (`bd9c936`) against this change. "Overlap" and "inside" are computed from node rectangles.
+
+| | 0.9.1 | 0.11.0 |
+|---|---|---|
+| Without subgraphs: identical renders | | 1,939 of 2,000 |
+| With subgraphs: identical renders | | 155 of 2,000 |
+| With subgraphs: node on top of another node | 78 | 0 |
+| With subgraphs: outside node within a subgraph's members' bounds | 937 | 562 |
+| With subgraphs: total `┼` glyphs | 6,870 | 7,647 |
+| With subgraphs: total columns | 72,721 | 72,189 |
+| With subgraphs: total rows | 52,435 | 52,586 |
+
+0.9.1 figures vary a little between runs because its output does.
+
+**The overlap noted at the top** is gone: the minimal tie (`SUBGRAPH_BLOCK_TIED_WITH_A_NODE`) rendered 2 ways in 40 runs on 0.9.1 and 1 way now, without overlap either time; three random inputs that overlapped in 18 to 40 of 40 runs on 0.9.1 overlap in none now.
+
+### Still imperfect
+
+- **More crossings in dense subgraph diagrams.** 733 of 2,000 have more `┼` glyphs than before and 502 have fewer. This comes from the library's placement: without the two alignment passes the total is higher still (7,870).
+- **Outside nodes inside a subgraph's bounds.** Most come from the library. The alignment passes add 24 cases and remove 13: they never move a node into a block themselves, but the older `smooth_singleton_layers` has no subgraph guard and reads the moved positions. Guarding it is the next thing to try.

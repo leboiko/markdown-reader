@@ -16,7 +16,11 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Changed
 
 - The default layout backend now uses `ascii-dag` 0.11.0 (was 0.9.1). Some
-  diagrams are drawn differently: CHANGELOG-SHIFTS
+  diagrams are drawn differently, nearly all of them diagrams with subgraphs:
+  blocks and the nodes around them can sit a few cells elsewhere, and dense
+  ones can have more line crossings. Nodes no longer come out on top of each
+  other in subgraph diagrams. Diagrams without subgraphs are almost always
+  unchanged (1,939 of 2,000 random flowcharts; the rest by a row or a cell).
 
 ### Fixed
 
