@@ -873,17 +873,15 @@ pub fn sugiyama_layout(graph: &Graph, _config: &LayoutConfig) -> LayoutResult {
                 promoted.sort_by_key(|&i| id_to_usize.get(&raw_positions[i].0).copied());
                 for i in promoted {
                     let (id, col, row, level) = &mut raw_positions[i];
-                    {
-                        *level = max_level;
-                        if transpose {
-                            *col = target_flow;
-                            *row = next_within + 1;
-                            next_within = *row + node_box_height(graph, id);
-                        } else {
-                            *row = target_flow;
-                            *col = next_within + 1;
-                            next_within = *col + node_box_width(graph, id);
-                        }
+                    *level = max_level;
+                    if transpose {
+                        *col = target_flow;
+                        *row = next_within + 1;
+                        next_within = *row + node_box_height(graph, id);
+                    } else {
+                        *row = target_flow;
+                        *col = next_within + 1;
+                        next_within = *col + node_box_width(graph, id);
                     }
                 }
             }
