@@ -311,3 +311,17 @@ fn crossings_dense_td_crossing() {
     let n = count_crossings(&out);
     assert_snapshot!(fmt_count("dense_td_crossing", n));
 }
+#[test]
+fn td_skip_edge_and_short_edge_enter_the_same_node_without_crossing() {
+    // A -> C passes to the right of B. Giving it the left tip on C
+    // forces the short B -> C edge to cross it just above the box.
+    let src = "flowchart TD\nB --> E\nC --> D\nA --> B\nA --> C\nB --> C";
+    let opts = mermaid_text::RenderOptions {
+        gaps_override: Some((3, 4)),
+        ..Default::default()
+    };
+    let out = mermaid_text::render_with_options(src, &opts).unwrap();
+    assert_eq!(out.matches('▾').count(), 5, "{out}");
+    assert_eq!(count_crossings(&out), 0, "{out}");
+    assert!(out.contains("┌▾─▾┐"), "{out}");
+}
