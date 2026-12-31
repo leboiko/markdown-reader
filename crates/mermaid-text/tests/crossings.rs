@@ -49,6 +49,23 @@ fn crossings_simple_chain_lr() {
 }
 
 #[test]
+fn two_td_returns_do_not_route_through_each_others_arrowheads() {
+    let src = "flowchart TD\nA --> B --> C --> D --> E\nC --> B\nE --> B";
+    let opts = mermaid_text::RenderOptions {
+        gaps_override: Some((3, 4)),
+        ..Default::default()
+    };
+    let out = mermaid_text::render_with_options(src, &opts).unwrap();
+    // The outer return from E must reach the upper tip. Otherwise the
+    // vertical return from C passes right through E's arrowhead.
+    assert!(out.contains("┌─▾─┐◂┐"), "{out}");
+    assert!(out.contains("│ B │ │"), "{out}");
+    assert!(out.contains("└───┘◂│"), "{out}");
+    assert_eq!(out.matches('◂').count(), 2, "{out}");
+    assert_eq!(out.matches('▾').count(), 4, "{out}");
+}
+
+#[test]
 fn crossings_simple_chain_td() {
     let out = mermaid_text::render("graph TD; A-->B-->C").unwrap();
     let n = count_crossings(&out);

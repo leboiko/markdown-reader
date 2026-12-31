@@ -889,7 +889,7 @@ pub(crate) fn render_emphasis(
     // Compute spread-adjusted attach points for all edges before drawing.
     // Both exit and entry points are spread so that multiple edges sharing
     // the same border cell each get their own distinct row/column.
-    let attach_points = compute_spread_attaches(
+    let mut attach_points = compute_spread_attaches(
         graph,
         positions,
         &geoms,
@@ -1111,6 +1111,25 @@ pub(crate) fn render_emphasis(
     let mut placed_labels: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut prior_path_cells_by_pair: HashMap<(&str, &str), HashSet<(usize, usize)>> =
         HashMap::new();
+
+    // Resolve collisions on the final routes before applying styles and labels.
+    if preserve_back_edge_endpoints
+        && graph.direction == Direction::TopToBottom
+        && graph.subgraphs.is_empty()
+        && graph.nodes.iter().all(|n| n.shape == NodeShape::Rectangle)
+        && edge_effective_dirs
+            .iter()
+            .all(|&dir| dir == graph.direction)
+    {
+        crate::layout::nudge::separate_return_tips(
+            &mut grid,
+            &mut paths,
+            &mut attach_points,
+            graph,
+            &edge_is_back_flags,
+            tip_char_for_back_edge(graph.direction),
+        );
+    }
 
     for (edge_idx, edge) in graph.edges.iter().enumerate() {
         let Some(Some((src, dst))) = attach_points.get(edge_idx) else {

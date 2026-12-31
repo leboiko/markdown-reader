@@ -116,6 +116,130 @@ pub(crate) fn run(
     }
 }
 
+/// For a pair of right-side returns, one path can climb straight through
+/// the tip of the other. End it there and move the horizontal approach
+/// of the second edge up to the vacated tip. No path outside the two
+/// terminal runs may share any of the changed cells.
+pub(crate) fn separate_return_tips(
+    grid: &mut Grid,
+    paths: &mut [Option<Vec<(usize, usize)>>],
+    ports: &mut [Option<(crate::layout::grid::Attach, crate::layout::grid::Attach)>],
+    graph: &crate::types::Graph,
+    back: &[bool],
+    tip: char,
+) {
+    use crate::types::EdgeEndpoint;
+    use std::collections::HashMap;
+    let mut groups = HashMap::new();
+    let mut counts = None;
+    for (i, e) in graph.edges.iter().enumerate() {
+        if back[i] {
+            groups.entry(&e.to).or_insert_with(Vec::new).push(i);
+        }
+    }
+    // Process in edge order, not hash iteration order: extensions may compete.
+    for (i, e) in graph.edges.iter().enumerate() {
+        if !back[i] || e.start != EdgeEndpoint::None || e.end != EdgeEndpoint::Arrow {
+            continue;
+        }
+        let [a, b] = groups[&e.to].as_slice() else {
+            continue;
+        };
+        let j = if i == *a { *b } else { *a };
+        let other = &graph.edges[j];
+        if e.from == e.to
+            || other.from == other.to
+            || e.from == other.from
+            || other.start != EdgeEndpoint::None
+            || other.end != EdgeEndpoint::Arrow
+        {
+            continue;
+        }
+        let (Some(up), Some(side)) = (&paths[i], &paths[j]) else {
+            continue;
+        };
+        let (Some(&(x, top)), Some(&(col, low))) = (up.last(), side.last()) else {
+            continue;
+        };
+        if col != x || top >= low {
+            continue;
+        }
+        // The inner tail must ascend from below both tips. The outer
+        // tail must turn left on the lower row, with a clear run above it.
+        let Some(inner) = up.len().checked_sub(low - top + 2) else {
+            continue;
+        };
+        if inner == 0
+            || !up[inner..]
+                .iter()
+                .copied()
+                .eq((top..=low + 1).rev().map(|r| (x, r)))
+        {
+            continue;
+        }
+        let Some(turn) = side.iter().rposition(|&(_, r)| r != low) else {
+            continue;
+        };
+        let (outer, r) = side[turn];
+        if turn == 0
+            || r != low + 1
+            || outer <= x
+            || !side[turn + 1..]
+                .iter()
+                .copied()
+                .eq((x..=outer).rev().map(|c| (c, low)))
+        {
+            continue;
+        }
+        let mut extension = vec![side[turn]];
+        extend_vertical(&mut extension, outer, r, top);
+        extend_horizontal(&mut extension, top, outer, x);
+        if !path_is_feasible(grid, &extension) {
+            continue;
+        }
+        // Count the finished paths rather than the router's stale obstacle
+        // layer. Only build this index if we actually find a tip collision.
+        let visits = counts.get_or_insert_with(|| {
+            let mut visits = HashMap::new();
+            for &p in paths.iter().flatten().flatten() {
+                *visits.entry(p).or_insert(0usize) += 1;
+            }
+            visits
+        });
+        // The lower tip is the only shared cell allowed. The extension
+        // reuses the first two cells of the outer run and the upper tip.
+        if up[inner..]
+            .iter()
+            .chain(&side[turn..])
+            .any(|&p| visits.get(&p).copied() != Some(if p == (x, low) { 2 } else { 1 }))
+            || extension[2..extension.len() - 1]
+                .iter()
+                .any(|p| visits.contains_key(p))
+        {
+            continue;
+        }
+        for p in up[inner..].iter().chain(&side[turn..]) {
+            visits.remove(p);
+        }
+        for &p in up[inner..inner + 2].iter().chain(&extension) {
+            visits.insert(p, 1);
+        }
+        // Each row removed from the inner run is added to the outer
+        // run. Neither the combined length nor the turn count changes.
+        let short = up[inner..inner + 2].to_vec();
+        grid.erase_path(&up[inner..]);
+        grid.erase_path(&side[turn..]);
+        for (idx, at, tail, row) in [(i, inner, short, low), (j, turn, extension, top)] {
+            let path = paths[idx].as_mut().expect("routed return");
+            path.truncate(at);
+            path.extend(grid.draw_path(tail, tip).expect("nonempty return segment"));
+            if let Some((_, dst)) = &mut ports[idx] {
+                dst.row = row;
+            }
+        }
+    }
+}
+
 /// Walk all routed paths and emit their maximal segments.
 fn collect_segments(paths: &[Option<Vec<(usize, usize)>>]) -> Vec<Segment> {
     let mut out = Vec::new();
@@ -1099,6 +1223,64 @@ mod tests {
         let paths = vec![Some(path)];
         let segs = collect_segments(&paths);
         assert_eq!(segs.len(), 2);
+    }
+
+    #[test]
+    fn return_tip_swap_respects_obstacles_and_other_paths() {
+        use crate::layout::grid::Attach;
+        use crate::types::{Direction, Edge, Graph};
+
+        for case in ["clear", "node", "occupied extension", "shared tail"] {
+            let mut grid = Grid::new(10, 10);
+            let mut graph = Graph::new(Direction::TopToBottom);
+            let mut paths = Vec::new();
+            let mut ports = Vec::new();
+            let mut route = |from, to, path: Vec<(usize, usize)>| {
+                graph.edges.push(Edge::new(from, to, None));
+                let at = |(col, row)| Attach { col, row };
+                ports.push(Some((at(path[0]), at(*path.last().unwrap()))));
+                paths.push(grid.draw_path(path, '◂'));
+            };
+            // The return from A climbs through B's tip at (3, 4).
+            route("A", "T", (2..=7).rev().map(|r| (3, r)).collect());
+            route(
+                "B",
+                "T",
+                vec![(6, 6), (6, 5), (6, 4), (5, 4), (4, 4), (3, 4)],
+            );
+            match case {
+                "node" => grid.mark_obstacle(5, 2),
+                "occupied extension" => route("X", "Y", vec![(7, 3), (6, 3), (5, 3)]),
+                "shared tail" => route("X", "Y", vec![(4, 3), (3, 3), (2, 3)]),
+                _ => (),
+            }
+            let before = (paths.clone(), ports.clone(), grid.to_string());
+            separate_return_tips(
+                &mut grid,
+                &mut paths,
+                &mut ports,
+                &graph,
+                &[true, true, false],
+                '◂',
+            );
+            if case != "clear" {
+                assert_eq!((paths, ports, grid.to_string()), before, "{case}");
+                continue;
+            }
+            assert_eq!(ports[0].unwrap().1.row, 4);
+            assert_eq!(ports[1].unwrap().1.row, 2);
+            assert_eq!(grid.get(3, 3), ' ');
+            assert_eq!(grid.get(6, 3), '│');
+            assert_eq!(grid.get(3, 2), '◂');
+            assert_eq!(grid.get(3, 4), '◂');
+            assert!(
+                !paths[0]
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .any(|p| paths[1].as_ref().unwrap().contains(p))
+            );
+        }
     }
 
     #[test]
