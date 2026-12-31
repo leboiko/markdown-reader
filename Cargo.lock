@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "markdown-tui-explorer"
-version = "1.36.0"
+version = "1.36.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

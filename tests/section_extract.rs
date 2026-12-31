@@ -174,3 +174,29 @@ fn no_match_exits_one() {
         "stdout must be empty on no-match, got: {stdout:?}"
     );
 }
+
+/// A shell comment must neither end Setup nor shadow the Install heading (#85).
+#[test]
+fn fenced_comments_are_ignored_for_file_and_stdin() {
+    let setup = "## Setup\n\n```bash\n# Install example\necho hi\n```\n\n";
+    let install = "## Install\nreal body\n";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("doc.md");
+    fs::write(&path, format!("{setup}{install}")).unwrap();
+
+    let file = Command::new(binary())
+        .arg(&path)
+        .args(["--section", "Setup"])
+        .output()
+        .unwrap();
+    assert!(file.status.success());
+    assert_eq!(file.stdout, setup.as_bytes());
+
+    let stdin = Command::new(binary())
+        .args(["--section", "Install"])
+        .stdin(fs::File::open(&path).unwrap())
+        .output()
+        .unwrap();
+    assert!(stdin.status.success());
+    assert_eq!(stdin.stdout, install.as_bytes());
+}

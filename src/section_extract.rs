@@ -4,7 +4,7 @@
 //! (heading line + body until the next same-or-higher-level heading) to
 //! stdout without launching the TUI.
 
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Parser, Tag};
 
 use crate::markdown::markdown_options;
 
@@ -39,33 +39,6 @@ fn heading_text(line: &str) -> &str {
     without_hashes.trim()
 }
 
-/// Index of the first line *after* a leading `---`/`+++` frontmatter block.
-///
-/// Returns `0` when the document has no frontmatter, so callers can always
-/// start scanning at the returned index.
-///
-/// Frontmatter is not markdown, so its contents must not be scanned for
-/// headings — a YAML comment (`# draft note`) or a value containing a `#`
-/// would otherwise be matched by `--section` as an H1 (#36). The rule mirrors
-/// pulldown-cmark's metadata-block parsing: the delimiter must be the very
-/// first line, and an unterminated block is not frontmatter at all.
-fn frontmatter_end(source: &str) -> usize {
-    let mut events = Parser::new_ext(source, markdown_options()).into_offset_iter();
-    if !matches!(
-        events.next(),
-        Some((Event::Start(Tag::MetadataBlock(_)), _))
-    ) {
-        return 0;
-    }
-
-    events
-        .find_map(|(event, range)| match event {
-            Event::End(TagEnd::MetadataBlock(_)) => Some(source[..range.end].lines().count()),
-            _ => None,
-        })
-        .unwrap_or(0)
-}
-
 /// Find the first heading whose text contains `name` (case-insensitive
 /// substring match) and return the heading + its body as a `String`.
 ///
@@ -84,10 +57,8 @@ fn frontmatter_end(source: &str) -> usize {
 /// If the section extends to the end of the file, all remaining lines are
 /// included.
 ///
-/// # Frontmatter
-///
-/// A leading `---`/`+++` metadata block is skipped before the search begins,
-/// so `#`-prefixed lines inside it are never mistaken for headings.
+/// Only ATX headings at the start of a source line count. Lines inside
+/// frontmatter or fenced code blocks cannot start or end a section.
 ///
 /// # Arguments
 ///
@@ -100,53 +71,33 @@ fn frontmatter_end(source: &str) -> usize {
 pub fn extract_section(source: &str, name: &str) -> Option<String> {
     let name_lower = name.to_lowercase();
 
-    // Collect lines without consuming so we can index efficiently.
-    let lines: Vec<&str> = source.lines().collect();
-    let n = lines.len();
-
-    // Find the first matching heading, skipping any frontmatter block.
-    let mut start_idx: Option<usize> = None;
-    let mut section_level: usize = 0;
-
-    let body_start = frontmatter_end(source);
-    for (i, &line) in lines.iter().enumerate().skip(body_start) {
-        if let Some(level) = heading_level(line) {
-            let text_lower = heading_text(line).to_lowercase();
-            if text_lower.contains(&name_lower) {
-                start_idx = Some(i);
-                section_level = level;
-                break;
+    // Use the same heading events for both boundaries so comments in code or
+    // metadata can neither match the query nor truncate the selected section.
+    let mut headings = Parser::new_ext(source, markdown_options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            if !matches!(event, Event::Start(Tag::Heading { .. })) {
+                return None;
             }
-        }
-    }
+            // Keep the existing column-zero ATX rule. The parser also emits
+            // headings inside lists and block quotes, and Setext headings.
+            let start = range.start;
+            if start != 0 && !source[..start].ends_with('\n') {
+                return None;
+            }
+            let line = source[range].lines().next()?;
+            Some((start, heading_level(line)?, heading_text(line)))
+        });
 
-    let start = start_idx?;
+    let (start, level, _) =
+        headings.find(|(_, _, text)| text.to_lowercase().contains(&name_lower))?;
+    let end = headings
+        .find(|(_, next_level, _)| *next_level <= level)
+        .map_or(source.len(), |(offset, _, _)| offset);
 
-    // Find the end: the first heading of equal or higher level after `start`.
-    // Higher level = lower H number (`#` outranks `##`).
-    let end = lines[start + 1..]
-        .iter()
-        .position(|&line| heading_level(line).is_some_and(|lvl| lvl <= section_level))
-        .map(|rel| start + 1 + rel)
-        .unwrap_or(n);
-
-    // Build the section string from the matched heading through `end - 1`.
-    // Preserve the original line endings by joining with `\n` and appending a
-    // final `\n` only when the source had content after the last line
-    // (i.e. the source had a trailing newline).
-    let section_lines = &lines[start..end];
-    let mut out = section_lines.join("\n");
-
-    // Mirror the trailing newline behaviour of the original source: if the
-    // source ends with `\n`, every section should also end with `\n` (it's
-    // the norm in markdown files).  We only omit it when the source itself
-    // has no trailing newline and the section hits EOF.
-    let source_has_trailing_newline = source.ends_with('\n');
-    if source_has_trailing_newline || end < n {
-        out.push('\n');
-    }
-
-    Some(out)
+    // Preserve the original Markdown and trailing newline, normalizing CRLF
+    // to LF as in the previous line-based extraction.
+    Some(source[start..end].replace("\r\n", "\n"))
 }
 
 #[cfg(test)]
@@ -241,6 +192,30 @@ mod tests {
         let doc = "## Section\n\n### Sub-sub\n\nbody\n\n## Next\n";
         let result = extract_section(doc, "Section").expect("should find Section");
         assert_eq!(result, "## Section\n\n### Sub-sub\n\nbody\n\n");
+    }
+
+    #[test]
+    fn only_column_zero_atx_headings_delimit_sections() {
+        let doc = "## Top\n> # Quoted\n- # Listed\n\n  # Indented\n\nSetext\n======\n";
+        assert_eq!(extract_section(doc, "Top").as_deref(), Some(doc));
+    }
+
+    #[test]
+    fn shorter_fences_do_not_expose_headings() {
+        let doc = "## Start\r\n  ~~~~sh\r\n~~~\r\n# Hidden\r\n~~~~\r\n## Next";
+        assert_eq!(extract_section(doc, "Hidden"), None);
+        assert_eq!(
+            extract_section(doc, "Start").as_deref(),
+            Some("## Start\n  ~~~~sh\n~~~\n# Hidden\n~~~~\n")
+        );
+        assert_eq!(extract_section(doc, "Next").as_deref(), Some("## Next"));
+    }
+
+    #[test]
+    fn unclosed_fence_keeps_comments_in_the_section_through_eof() {
+        let doc = "# Intro\n```\n# Hidden";
+        assert_eq!(extract_section(doc, "Intro").as_deref(), Some(doc));
+        assert_eq!(extract_section(doc, "Hidden"), None);
     }
 
     // ── Frontmatter (#36) ──────────────────────────────────────────────────────
