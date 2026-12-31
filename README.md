@@ -448,8 +448,9 @@ cat docs/guide.md | markdown-reader --section "Usage"
 
 The first heading whose text **contains** `NAME` (case-insensitive) is selected.
 Output is the heading line plus all body lines until the next heading of the
-same or higher level (lower H-number = higher level). Exit code `0` on success,
-`1` when no matching heading is found.
+same or higher level (lower H-number = higher level). Lines starting with `#`
+inside fenced code blocks stay in the output and never start or end a section.
+Exit code `0` on success, `1` when no matching heading is found.
 
 Once inside the TUI, press `?` at any time for the keyboard help overlay.
 Press `c` to open the settings modal (themes, line numbers, tree
