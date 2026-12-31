@@ -353,16 +353,33 @@ fn parse_subgraph_header(stmt: &str) -> (String, String) {
         return ("__sg__".to_string(), "".to_string());
     }
 
+    let unquote = |text: &str| {
+        text.strip_prefix('"')
+            .and_then(|inner| inner.strip_suffix('"'))
+            .unwrap_or(text)
+            .to_owned()
+    };
+    // A quoted title can itself contain brackets.
+    if rest.starts_with('"') && rest.ends_with('"') {
+        let label = unquote(rest);
+        return (label.clone(), label);
+    }
     // Check for bracket-style label: `ID[Label]` or `ID [Label]`.
-    if let Some(bracket_pos) = rest.find('[') {
-        let id = rest[..bracket_pos].trim().to_string();
-        let rest_after = &rest[bracket_pos + 1..];
-        let label = if let Some(close) = rest_after.find(']') {
-            rest_after[..close].trim().to_string()
+    if let Some((id, tail)) = rest.split_once('[') {
+        let id = id.trim();
+        let tail = tail.trim();
+        // Only a quoted title can contain a literal closing bracket.
+        let end = if tail.starts_with('"') {
+            tail.rfind(']')
         } else {
-            rest_after.trim().to_string()
+            tail.find(']')
         };
-        let id = if id.is_empty() { label.clone() } else { id };
+        let label = unquote(tail[..end.unwrap_or(tail.len())].trim());
+        let id = if id.is_empty() {
+            label.clone()
+        } else {
+            id.to_owned()
+        };
         return (id, label);
     }
 

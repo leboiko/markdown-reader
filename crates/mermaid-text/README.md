@@ -127,7 +127,7 @@ mermaid-text --width 80 my_diagram.mmd
 | Cross endpoint `--x` | yes |
 | LR rectangle self-loops and rectangle feedback/back edges | yes |
 | Edge labels `\|label\|` and `-- label -->` | yes |
-| Subgraphs (`subgraph … end`) | yes |
+| Subgraphs (`subgraph … end`) | yes, including `subgraph id["Title"]` and `subgraph "Title"` |
 | Nested subgraphs | yes |
 | Per-subgraph `direction` override | partial |
 | `style <id> fill:#…,stroke:#…,color:#…` (color output) | yes (opt-in) |
